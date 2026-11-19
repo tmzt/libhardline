@@ -268,6 +268,21 @@ fn an_unauthorized_key_gets_no_reply() {
 }
 
 #[test]
+fn a_server_with_another_key_closes_with_no_reply() {
+    let p = hltest();
+    let server = generate_keypair().unwrap();
+    let other = Arc::new(generate_keypair().unwrap());
+    let device = generate_keypair().unwrap();
+    let (a, b) = duplex();
+    let (c, s) = block_on(zip(
+        reconnect(a, &p, device, &server.public, None),
+        accept(b, &p, other, |_| true),
+    ));
+    assert!(s.is_err());
+    assert!(matches!(c, Err(LinkError::Closed)));
+}
+
+#[test]
 fn a_wrong_mode_byte_is_refused() {
     let p = hltest();
     let server: Arc<StaticKeypair> = Arc::new(generate_keypair().unwrap());

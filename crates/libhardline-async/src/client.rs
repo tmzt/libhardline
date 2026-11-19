@@ -161,8 +161,9 @@ fn is_ack(event: &Event) -> bool {
 /// static key is `server_key`, over `IK` with the local static key
 /// `local`, carrying `first` (encrypted) in the first handshake message.
 ///
-/// A server that does not authorize the key sends nothing and closes the
-/// transport, which is [`LinkError::Closed`]; a server with another key is
+/// A server that does not authorize the key, or that has another key and
+/// so cannot read the handshake, sends nothing and closes the transport,
+/// which is [`LinkError::Closed`]; a reply that does not decrypt is
 /// [`LinkError::Noise`].
 pub async fn reconnect<T, K>(
     io: T,
@@ -237,9 +238,10 @@ pub enum PairAnswer<T> {
 /// key `device_key` (`D`, made by the caller in the client's vault), and
 /// reads the server's ack.
 ///
-/// A server with another key cannot read the request (its reply is
-/// [`LinkError::Noise`]); a server with no pairing offer open closes the
-/// connection with no reply ([`LinkError::Closed`]). Nothing here times
+/// A server with another key cannot read the request, and a server with
+/// no pairing offer open drops it: both close the connection with no
+/// reply, as an address that failed, and the next address is tried; a
+/// reply that does not decrypt is [`LinkError::Noise`]. Nothing here times
 /// out; see [`connect`].
 pub async fn request_pairing<T, F, Fut>(
     client: &Client,

@@ -1,0 +1,10 @@
+[package]
+name = "libhardline-core"
+version = "0.1.0"
+description = "libhardline's sans-IO link and pairing state machines, key-vault traits and remotes list"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

@@ -116,3 +116,39 @@ Plan: `20261119_02_LIBHARDLINE_EXTRACTION_PLAN`, decision 2
 - Bitmot's commands now go through `tokio::process` with
   `kill_on_drop`, as Tailscale's did; flankr ran them with
   `std::process`, blocking. Their spec has no timeout, as before.
+
+## 2026-11-19 17:36 EST — libhardline-core: the remotes store, the pasted-link reader and the pairing input reader
+
+Plan: flankr's `docs/design/20261119_02_LIBHARDLINE_EXTRACTION_PLAN.md`,
+step 4 (decisions 3 and 6). Small departures needed to make the step
+work:
+
+1. **`RemotesStore` holds `Arc<dyn KeyVault>` and `Arc<dyn BlobStore>`,**
+   not type parameters `<V: KeyVault, B: BlobStore>`. It is then one
+   plain type an app keeps, and `RemotesStore::vault()` hands the same
+   `Arc<dyn KeyVault>` on to the link side's `VaultStaticKey` unchanged.
+2. **`RemotesStore::static_key` and `generate` give the public key**
+   (`[u8; 32]`), not a static key: the remotes store does not depend on
+   the link side's types. The caller wraps the vault, the key name and
+   the public key in `VaultStaticKey`. `static_key` is `Ok(None)` only
+   for `VaultError::NotFound`; any other vault error is returned, and
+   flankr's `KeyStore` wrapper keeps the app's "an unreadable key means
+   pairing again" (`Corrupt` and `WrongKind` read as none).
+3. **`RemoteInfo` has no `last_session` or `collapsed_workspaces`.**
+   Both come from flankr's `remote_state` (its redb cache), which stays
+   in flankr; flankr's row type adds them around `RemoteInfo`.
+4. **The list's errors are text with the blob store's wording** (`the
+   remotes blob: …`, `the server blob: …`), as the app's
+   `VaultKeyStore` gave them; `FileKeyStore`'s path-prefixed messages
+   are not reproduced. Key errors are the vault's `VaultError`.
+5. **What stays in flankr from `apps/companion/src/remotes.rs`** besides
+   the views: `paste_pairing_link`, `reduce_to_pairing_link` (the
+   pairing field's helpers over `read_pairing`) and `is_pairing_link`,
+   which the plan's table does not list. Their tests' assertions on the
+   reader are ported as `what_the_paste_button_and_the_field_rely_on`.
+6. The pasted-link fuzz tests' case count is read from
+   `HARDLINE_LINK_FUZZ_CASES` (was `FLANKR_LINK_FUZZ_CASES`).
+   `LINK_HEAD_MAX` still counts `<scheme>://` in, so flankr's limit is
+   unchanged. The blob names are public as `REMOTES_BLOB` and
+   `SERVER_BLOB`; the core uses `log` for the migration's one line, as
+   flankr-companion did.

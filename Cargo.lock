@@ -411,6 +411,8 @@ dependencies = [
  "libhardline-server",
  "libhardline-tokio",
  "libhardline-vpn",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

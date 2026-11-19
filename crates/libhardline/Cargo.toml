@@ -36,3 +36,22 @@ libhardline-jsonrpc = { path = "../libhardline-jsonrpc", optional = true }
 libhardline-files = { path = "../libhardline-files", optional = true }
 libhardline-tokio = { path = "../libhardline-tokio", optional = true }
 libhardline-async = { path = "../libhardline-async", optional = true }
+
+[dev-dependencies]
+# The examples and their test run on tokio.
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+# The examples need the server, the tokio adapter and the file vault; with
+# the feature `jsonrpc` they also exchange one JSON-RPC request.
+[[example]]
+name = "pair_server"
+required-features = ["server", "tokio", "files"]
+
+[[example]]
+name = "pair_client"
+required-features = ["server", "tokio", "files"]
+
+[[test]]
+name = "examples"
+required-features = ["server", "tokio", "files"]

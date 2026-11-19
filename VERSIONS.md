@@ -49,3 +49,9 @@ First release, extracted from flankr (no earlier version).
 First release, extracted from flankr (no earlier version).
 
 - Added: `LinkStream`, `reconnect`, `connect`, `accept`, `accept_incoming`, `accept_pair` and `request_pairing` over futures-io.
+
+## libhardline-files 0.1.0 — 2026-11-19 (the commit tagged `libhardline-files-v0.1.0`)
+
+First release, extracted from flankr (no earlier version).
+
+- Added: `FileVault` and `FileBlobStore`, in the file layout flankr's companion used.

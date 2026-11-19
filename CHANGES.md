@@ -206,3 +206,34 @@ needed to make the machines work without I/O or a clock:
    shares its name with the proto's `PairRequest` message; the core
    re-exports the proto as `libhardline_core::proto` rather than at its
    root, so the two do not meet.
+
+## 2026-11-19 17:56 EST — libhardline-async: the futures-io adapter's shape
+
+Plan: flankr's `docs/design/20261119_02_LIBHARDLINE_EXTRACTION_PLAN.md`,
+step 6 (decision 2's `libhardline-async` row, decision 7). Choices the
+plan leaves open, and one note for the facade:
+
+1. **Dialing is the caller's.** futures-io has no sockets or timers, so
+   `connect` and `request_pairing` take a connector `FnMut(String) ->
+   impl Future<Output = io::Result<T>>` for each `Output::Dial`, and
+   nothing times out: the caller wraps the dial, the handshake and
+   `PairPending::wait` with its executor's timer. The connector takes the
+   address as a `String`, not `&str`, so `|a| async move { connect(a).await }`
+   compiles.
+2. **The API**, after flankr's link module: `LinkStream<T>` (`peer`,
+   `send(protocol, bytes)`, `send_message`, `recv() -> (u16, Vec<u8>)`,
+   `recv_message`, which refuses any protocol but 0 with `BadFrame` and
+   closes, and `close`); `reconnect` over an open transport; `connect`;
+   `accept`, `accept_pair` and `accept_incoming` (`Accepted { stream,
+   peer, first_message }`, `Incoming::{Link, Pair}`); and the pairing
+   request as `request_pairing -> PairAnswer::{Accepted(PairPending),
+   Refused(PairRefusal)}`, `PairPending::{words, expires_in_secs, wait,
+   cancel}`, and on the server `PairIncoming { request }::respond(ack) ->
+   Option<PairHeld>`, `PairHeld::{send_result, closed}`. The stream does
+   not split: one task reads and writes it.
+3. **async-compat pulls tokio.** The `async-compat` crate depends on
+   tokio (`rt`), so step 6's "with `async-compat`, `cargo tree` shows no
+   tokio" holds only if the facade's `async-compat` feature enables
+   `libhardline-async` alone and leaves the `async-compat` crate to the
+   caller. `cargo tree -p libhardline-async -e normal` shows no tokio;
+   tokio and async-compat are dev-dependencies, for one test.

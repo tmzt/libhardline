@@ -8,3 +8,13 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+libhardline-server = { path = "../libhardline-server" }
+libhardline-vpn = { path = "../libhardline-vpn" }
+libc = "0.2"
+tokio = { version = "1", features = ["fs", "process", "time"] }
+
+[dev-dependencies]
+# The driver's tests run every provider's tasks.
+libhardline-vpn = { path = "../libhardline-vpn", features = ["vpn-tailscale", "vpn-bitmot"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }

@@ -8,13 +8,16 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# The wire format: pairing strings, remote ids, fingerprints, frames.
+libhardline-proto = { path = "../libhardline-proto" }
+# Noise, with snow's default pure-Rust resolver; the local static key's
+# Diffie-Hellman goes through a StaticKey, outside snow.
+snow = "0.10"
 # The vault's NoiseSecret: X25519 with the curve25519-dalek snow already
 # uses, a random key from the OS, cleared on drop.
 curve25519-dalek = "4.1.3"
 getrandom = "0.2"
 zeroize = "1.8"
-# Pairing strings, remote ids and fingerprints.
-libhardline-proto = { path = "../libhardline-proto" }
 # The remotes list: base64 keys in TOML, as flankr's companion wrote it.
 base64 = "0.22"
 log = "0.4"

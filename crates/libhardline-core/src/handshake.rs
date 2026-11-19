@@ -1,170 +1,195 @@
-//! The handshake, `IK`, client and server (plan 02, amendment of 23:07
-//! EDT: one handshake). The pairing request's `NK` handshake, which shares
-//! the framing and the prologue, is in `pair_mode`.
+//! What the handshakes share: the mode byte, the snow builders, and the
+//! frames around every Noise message.
+//!
+//! The client opens every connection with a mode byte:
+//! [`MODE_RECONNECT`] (`0x02`) for [`RECONNECT_PATTERN`] (`IK`: the client
+//! knows the server's static key and proves its own), or [`MODE_PAIR`]
+//! (`0x03`) for [`PAIR_PATTERN`] (`NK`: a pairing request). Any other
+//! byte, `0x01` (a pairing handshake that was removed) included, closes the
+//! connection with no reply. The prologue is the profile's
+//! [`prologue`](Profile::prologue) followed by the mode byte. Every Noise
+//! message is a frame: a 2-byte big-endian length, then the message.
 
-use snow::{Builder, HandshakeState};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use std::sync::Arc;
 
-use super::keys::to_key;
-use super::resolver::{KeyResolver, STATIC_MARKER};
-use super::{
-    KEY_LEN, LinkError, LinkStream, MAX_FIRST_MESSAGE, MAX_FRAME, MODE_RECONNECT, PROLOGUE_PREFIX,
-    RECONNECT_PATTERN, StaticKey,
+use libhardline_proto::{
+    Frame, KEY_LEN, MODE_PAIR, MODE_RECONNECT, PAIR_PATTERN, Profile, RECONNECT_PATTERN,
 };
+use snow::{Builder, HandshakeState};
 
-/// A connection the server accepted.
-pub struct Accepted<S> {
-    pub stream: LinkStream<S>,
-    /// The client's static X25519 public key, which `authorize` allowed.
-    pub peer_key: [u8; KEY_LEN],
-    /// The message the client carried in its first handshake message, if
-    /// any (`hello`).
-    pub first_message: Option<Vec<u8>>,
+use crate::connection::Connection;
+use crate::error::LinkError;
+use crate::keys::{StaticKey, to_key};
+use crate::pair::PairSession;
+use crate::resolver::KeyResolver;
+
+/// Which handshake a client asked for with its first byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// [`MODE_RECONNECT`]: `IK`, a device the server may know.
+    Reconnect,
+    /// [`MODE_PAIR`]: `NK`, a pairing request.
+    Pair,
 }
 
-/// Client: connects to a server whose static key it knows, over `IK`.
-/// The first connection after pairing is one of these too: the server's
-/// key comes from the pairing string.
-///
-/// Sends the mode byte `0x02` and the first handshake message, carrying
-/// `first_message` (encrypted) if given. A server that does not authorize
-/// the client's key sends nothing and closes the connection, which this
-/// returns as [`LinkError::Closed`].
-pub async fn reconnect<S: AsyncRead + AsyncWrite + Unpin, K: StaticKey + Clone>(
-    mut io: S,
-    local: &K,
-    server_key: &[u8; KEY_LEN],
-    first_message: Option<&[u8]>,
-) -> Result<LinkStream<S>, LinkError> {
-    let first = check_first(first_message)?;
-    let prologue = prologue(MODE_RECONNECT);
-    let mut hs = builder(RECONNECT_PATTERN, local)?
-        .remote_public_key(server_key)?
-        .prologue(&prologue)?
-        .build_initiator()?;
-    let mut buf = vec![0u8; MAX_FRAME];
-
-    // -> mode, e, es, s, ss (+ first message)
-    let n = hs.write_message(first, &mut buf)?;
-    let mut head = vec![MODE_RECONNECT];
-    head.extend_from_slice(&(n as u16).to_be_bytes());
-    head.extend_from_slice(&buf[..n]);
-    io.write_all(&head).await?;
-    io.flush().await?;
-
-    // <- e, ee, se
-    let msg = read_frame(&mut io).await?;
-    hs.read_message(&msg, &mut buf)?;
-
-    let transport = hs.into_stateless_transport_mode()?;
-    Ok(LinkStream::new(io, transport, *server_key))
-}
-
-/// Server: accepts one connection.
-///
-/// Reads the mode byte, which must be `0x02` (`IK`); any other byte
-/// (`0x01`, the pairing handshake that was removed, included) is
-/// [`LinkError::UnknownMode`] and closes the connection with no reply.
-/// Then reads the client's first message, learns its static key and asks
-/// `authorize`; an unauthorized key gets no reply, and the connection is
-/// dropped.
-///
-/// On error, `io` is dropped, which closes the connection.
-pub async fn accept<S, K, A>(mut io: S, local: &K, authorize: A) -> Result<Accepted<S>, LinkError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-    K: StaticKey + Clone,
-    A: FnOnce(&[u8; KEY_LEN]) -> bool,
-{
-    let mode = io.read_u8().await?;
-    if mode != MODE_RECONNECT {
-        return Err(LinkError::UnknownMode(mode));
+impl Mode {
+    /// The mode a client's first byte names; any other byte is
+    /// [`LinkError::UnknownMode`], and the server closes the connection
+    /// with no reply.
+    pub fn from_byte(byte: u8) -> Result<Mode, LinkError> {
+        match byte {
+            MODE_RECONNECT => Ok(Mode::Reconnect),
+            MODE_PAIR => Ok(Mode::Pair),
+            other => Err(LinkError::UnknownMode(other)),
+        }
     }
-    accept_after_mode(io, local, authorize).await
+
+    /// The mode's byte.
+    pub fn byte(self) -> u8 {
+        match self {
+            Mode::Reconnect => MODE_RECONNECT,
+            Mode::Pair => MODE_PAIR,
+        }
+    }
 }
 
-/// [`accept`] once the mode byte `0x02` has been read.
-pub(super) async fn accept_after_mode<S, K, A>(
-    mut io: S,
-    local: &K,
-    authorize: A,
-) -> Result<Accepted<S>, LinkError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-    K: StaticKey + Clone,
-    A: FnOnce(&[u8; KEY_LEN]) -> bool,
-{
-    let mut buf = vec![0u8; MAX_FRAME];
-    let prologue = prologue(MODE_RECONNECT);
-    let mut hs = builder(RECONNECT_PATTERN, local)?
-        .prologue(&prologue)?
-        .build_responder()?;
+/// A connection the server has read the mode byte of: the server side of
+/// a link, or of a pairing request.
+pub enum Incoming {
+    /// An `IK` connection: answer its [`Event::Authorize`](crate::Event::Authorize).
+    Link(Connection),
+    /// A pairing request. A server with no pairing offer open drops it
+    /// unanswered.
+    Pair(PairSession),
+}
 
-    // -> e, es, s, ss (+ first message)
-    let msg = read_frame(&mut io).await?;
-    let n = hs.read_message(&msg, &mut buf)?;
-    let first = (n > 0).then(|| buf[..n].to_vec());
-    let peer_key = remote_static(&hs)?;
-    if !authorize(&peer_key) {
-        return Err(LinkError::Unauthorized);
+impl Incoming {
+    /// The server side for a client whose first byte was `mode`, with the
+    /// server's static key `local`. Feed every byte after the mode byte to
+    /// the result's `handle_input`. An unknown mode is
+    /// [`LinkError::UnknownMode`]: close the transport with no reply.
+    pub fn accept(
+        profile: &Profile,
+        local: impl StaticKey,
+        mode: u8,
+    ) -> Result<Incoming, LinkError> {
+        Ok(match Mode::from_byte(mode)? {
+            Mode::Reconnect => Incoming::Link(Connection::server(profile, local)?),
+            Mode::Pair => Incoming::Pair(PairSession::new(profile, local)?),
+        })
     }
-    // <- e, ee, se
-    let n = hs.write_message(&[], &mut buf)?;
-    write_frame(&mut io, &buf[..n]).await?;
-
-    let transport = hs.into_stateless_transport_mode()?;
-    Ok(Accepted {
-        stream: LinkStream::new(io, transport, peer_key),
-        peer_key,
-        first_message: first,
-    })
 }
 
 /// A builder for `pattern` whose local static key is `local`, through
-/// [`KeyResolver`]: snow is given a marker, not the private key.
-pub(super) fn builder<'a, K: StaticKey + Clone>(
+/// [`KeyResolver`]: snow is given the profile's static marker, not the
+/// private key. The marker must outlive the builder, so it is passed in.
+pub(crate) fn builder_with_key<'a>(
     pattern: &str,
-    local: &K,
+    local: Arc<dyn StaticKey>,
+    marker: &'a [u8],
 ) -> Result<Builder<'a>, LinkError> {
-    let resolver = Box::new(KeyResolver::new(local));
-    Ok(Builder::with_resolver(pattern.parse()?, resolver).local_private_key(STATIC_MARKER)?)
+    let resolver = Box::new(KeyResolver::new(local, marker));
+    Ok(Builder::with_resolver(pattern.parse()?, resolver).local_private_key(marker)?)
 }
 
-pub(super) fn prologue(mode: u8) -> Vec<u8> {
-    let mut p = PROLOGUE_PREFIX.to_vec();
-    p.push(mode);
-    p
+/// The `IK` initiator.
+pub(crate) fn ik_initiator(
+    profile: &Profile,
+    local: Arc<dyn StaticKey>,
+    server_key: &[u8; KEY_LEN],
+) -> Result<HandshakeState, LinkError> {
+    let prologue = profile.prologue_for(MODE_RECONNECT);
+    Ok(
+        builder_with_key(RECONNECT_PATTERN, local, &profile.static_marker)?
+            .remote_public_key(server_key)?
+            .prologue(&prologue)?
+            .build_initiator()?,
+    )
 }
 
-fn check_first(first: Option<&[u8]>) -> Result<&[u8], LinkError> {
-    let first = first.unwrap_or(&[]);
-    if first.len() > MAX_FIRST_MESSAGE {
-        return Err(LinkError::FirstMessageTooLarge);
-    }
-    Ok(first)
+/// The `IK` responder.
+pub(crate) fn ik_responder(
+    profile: &Profile,
+    local: Arc<dyn StaticKey>,
+) -> Result<HandshakeState, LinkError> {
+    let prologue = profile.prologue_for(MODE_RECONNECT);
+    Ok(
+        builder_with_key(RECONNECT_PATTERN, local, &profile.static_marker)?
+            .prologue(&prologue)?
+            .build_responder()?,
+    )
 }
 
-fn remote_static(hs: &HandshakeState) -> Result<[u8; KEY_LEN], LinkError> {
+/// The `NK` initiator: the device has no static key in this handshake.
+pub(crate) fn nk_initiator(
+    profile: &Profile,
+    server_key: &[u8; KEY_LEN],
+) -> Result<HandshakeState, LinkError> {
+    let prologue = profile.prologue_for(MODE_PAIR);
+    Ok(Builder::new(PAIR_PATTERN.parse()?)
+        .remote_public_key(server_key)?
+        .prologue(&prologue)?
+        .build_initiator()?)
+}
+
+/// The `NK` responder.
+pub(crate) fn nk_responder(
+    profile: &Profile,
+    local: Arc<dyn StaticKey>,
+) -> Result<HandshakeState, LinkError> {
+    let prologue = profile.prologue_for(MODE_PAIR);
+    Ok(
+        builder_with_key(PAIR_PATTERN, local, &profile.static_marker)?
+            .prologue(&prologue)?
+            .build_responder()?,
+    )
+}
+
+/// The peer's static key, once the handshake has it.
+pub(crate) fn remote_static(hs: &HandshakeState) -> Result<[u8; KEY_LEN], LinkError> {
     to_key(hs.get_remote_static().ok_or(snow::Error::State(
         snow::error::StateProblem::MissingKeyMaterial,
     ))?)
 }
 
-pub(super) async fn read_frame<R: AsyncRead + Unpin>(io: &mut R) -> Result<Vec<u8>, LinkError> {
-    let len = usize::from(io.read_u16().await?);
-    let mut msg = vec![0u8; len];
-    io.read_exact(&mut msg).await?;
-    Ok(msg)
+/// `message` with its 2-byte big-endian length in front.
+pub(crate) fn framed(message: &[u8]) -> Result<Vec<u8>, LinkError> {
+    let mut out = Vec::with_capacity(2 + message.len());
+    out.extend_from_slice(&Frame::length_prefix(message.len())?);
+    out.extend_from_slice(message);
+    Ok(out)
 }
 
-pub(super) async fn write_frame<W: AsyncWrite + Unpin>(
-    io: &mut W,
-    msg: &[u8],
-) -> Result<(), LinkError> {
-    let mut frame = Vec::with_capacity(2 + msg.len());
-    frame.extend_from_slice(&(msg.len() as u16).to_be_bytes());
-    frame.extend_from_slice(msg);
-    io.write_all(&frame).await?;
-    io.flush().await?;
-    Ok(())
+/// Bytes read from the transport, cut into frames.
+#[derive(Default)]
+pub(crate) struct Frames {
+    buf: Vec<u8>,
+}
+
+impl Frames {
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// The next whole frame's body, if one has arrived.
+    pub(crate) fn next(&mut self) -> Option<Vec<u8>> {
+        let len = usize::from(u16::from_be_bytes([*self.buf.first()?, *self.buf.get(1)?]));
+        if self.buf.len() < 2 + len {
+            return None;
+        }
+        let body = self.buf[2..2 + len].to_vec();
+        self.buf.drain(..2 + len);
+        Some(body)
+    }
+
+    /// Puts a frame taken with [`next`](Self::next) back in front.
+    pub(crate) fn unread(&mut self, body: Vec<u8>) {
+        let mut buf = framed(&body).unwrap_or_default();
+        buf.append(&mut self.buf);
+        self.buf = buf;
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.buf.clear();
+    }
 }

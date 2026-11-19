@@ -7,7 +7,9 @@
 //! static key and one for the ephemeral, and sets the static one with the
 //! bytes given to `Builder::local_private_key`. Each [`KeyDh`] therefore
 //! starts as snow's own X25519 and switches to the [`StaticKey`] when it is
-//! set with [`STATIC_MARKER`] instead of a key.
+//! set with the profile's
+//! [`static_marker`](libhardline_proto::Profile::static_marker) instead of a
+//! key.
 
 use std::sync::Arc;
 
@@ -15,20 +17,23 @@ use snow::params::{CipherChoice, DHChoice, HashChoice};
 use snow::resolvers::{CryptoResolver, DefaultResolver};
 use snow::types::{Cipher, Dh, Hash, Random};
 
-use super::{KEY_LEN, StaticKey};
+use libhardline_proto::KEY_LEN;
 
-/// What the handshakes pass to `local_private_key`: not a key, so a
-/// [`KeyDh`] set with it uses the [`StaticKey`].
-pub(super) const STATIC_MARKER: &[u8] = b"flankr.link/static-key";
+use crate::keys::StaticKey;
 
-pub(super) struct KeyResolver {
+/// snow's default resolver, but for the static key: a [`KeyDh`] set with
+/// `marker` (what the handshakes pass to `local_private_key`, not a key)
+/// uses `key`.
+pub(crate) struct KeyResolver {
     key: Arc<dyn StaticKey>,
+    marker: Arc<[u8]>,
 }
 
 impl KeyResolver {
-    pub(super) fn new<K: StaticKey + Clone>(key: &K) -> Self {
+    pub(crate) fn new(key: Arc<dyn StaticKey>, marker: &[u8]) -> Self {
         KeyResolver {
-            key: Arc::new(key.clone()),
+            key,
+            marker: marker.into(),
         }
     }
 }
@@ -42,6 +47,7 @@ impl CryptoResolver for KeyResolver {
         Some(Box::new(KeyDh {
             inner: DefaultResolver.resolve_dh(choice)?,
             key: self.key.clone(),
+            marker: self.marker.clone(),
             public: None,
         }))
     }
@@ -55,10 +61,11 @@ impl CryptoResolver for KeyResolver {
     }
 }
 
-/// snow's X25519, or the [`StaticKey`] once set with [`STATIC_MARKER`].
+/// snow's X25519, or the [`StaticKey`] once set with the marker.
 struct KeyDh {
     inner: Box<dyn Dh>,
     key: Arc<dyn StaticKey>,
+    marker: Arc<[u8]>,
     /// The static key's public key, when this is the static key.
     public: Option<[u8; KEY_LEN]>,
 }
@@ -77,7 +84,7 @@ impl Dh for KeyDh {
     }
 
     fn set(&mut self, privkey: &[u8]) {
-        if privkey == STATIC_MARKER {
+        if privkey == &*self.marker {
             self.public = Some(self.key.public());
         } else {
             self.public = None;

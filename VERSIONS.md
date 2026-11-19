@@ -25,3 +25,9 @@ First release, extracted from flankr (no earlier version).
 First release, extracted from flankr (no earlier version).
 
 - Added: `Server` and `ServerBuilder`, `Offer` and its events, `AuthEntry`, `AuthFile`, `keyfile`, `AddressPolicy`, `Machine`, `FakeMachine`.
+
+## libhardline-vpn 0.1.0 — 2026-11-19 (the commit tagged `libhardline-vpn-v0.1.0`)
+
+First release, extracted from flankr (no earlier version).
+
+- Added: `Vpn` and `VpnBuilder` (a required service prefix), `VpnChoice`, `VpnAddress`, `VpnError`, the `task` module (`VpnAction`, `CommandSpec`, `ServiceSpec`, `Task`), and the Tailscale, Bitmot and fake providers (features `vpn-tailscale`, `vpn-bitmot`).

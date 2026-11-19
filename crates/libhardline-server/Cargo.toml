@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 libhardline-core = { path = "../libhardline-core" }
+libhardline-proto = { path = "../libhardline-proto" }
 base64 = "0.22"
 libc = "0.2"
 log = "0.4"

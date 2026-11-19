@@ -16,7 +16,3 @@ pub mod machine;
 pub use addresses::{AddressPolicy, OnlyThisMachine, VpnOffer};
 pub use auth::{AddError, AuthEntry, AuthFile};
 pub use machine::{FakeMachine, Machine};
-
-/// The length of an X25519 key, in bytes.
-// TODO: from libhardline-proto
-pub(crate) const KEY_LEN: usize = 32;

@@ -29,7 +29,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
-use crate::KEY_LEN;
+use libhardline_proto::KEY_LEN;
 
 /// The prefix of a key in the file.
 pub const KEY_PREFIX: &str = "x25519:";

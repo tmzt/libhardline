@@ -474,6 +474,7 @@ dependencies = [
  "base64",
  "libc",
  "libhardline-core",
+ "libhardline-proto",
  "log",
  "serde",
  "tempfile",

@@ -15,7 +15,7 @@ use base64::engine::general_purpose::STANDARD;
 use libhardline_core::NoiseSecret;
 use zeroize::Zeroizing;
 
-use crate::KEY_LEN;
+use libhardline_proto::KEY_LEN;
 
 /// Whether a file mode is 0600 or stricter: no access for group or others.
 pub fn mode_is_private(mode: u32) -> bool {

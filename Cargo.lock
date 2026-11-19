@@ -493,6 +493,7 @@ dependencies = [
  "libhardline-server",
  "libhardline-vpn",
  "log",
+ "socket2",
  "tempfile",
  "tokio",
 ]

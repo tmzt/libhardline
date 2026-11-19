@@ -8,3 +8,17 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+# No default features: a provider is built only when asked for. The fake
+# provider is always built; it runs nothing and reads nothing.
+default = []
+vpn-tailscale = []
+vpn-bitmot = []
+
+[dev-dependencies]
+# The tests cover every provider: `cargo test -p libhardline-vpn` builds
+# them all.
+libhardline-vpn = { path = ".", features = ["vpn-tailscale", "vpn-bitmot"] }

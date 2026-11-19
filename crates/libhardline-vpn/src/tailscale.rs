@@ -1,24 +1,29 @@
 //! Tailscale, through its CLI (plan 20261102_03, decision 2; the reading
-//! moved here from `link/tailscale.rs`).
+//! moved here from `link/tailscale.rs`). Built with the `vpn-tailscale`
+//! feature. It runs nothing: each operation is a [`Task`] whose commands
+//! the driver runs.
 //!
 //! * The CLI is `tailscale` on `PATH`, else Homebrew's or `/usr/local`'s,
 //!   else the macOS app's, in `/Applications` or `~/Applications`
 //!   ([`candidates`]): a daemon started over SSH or by launchd may not have
-//!   Homebrew on its `PATH`.
+//!   Homebrew on its `PATH`. The driver looks (the first candidate that is
+//!   an executable file) and passes what it found, or `None`.
 //! * `running` and the machine's name: `tailscale status --json`
 //!   (`BackendState == "Running"`, `Self.DNSName` without its final dot).
 //! * `forwards`: `tailscale serve status --json` has a TCP handler for the
 //!   port to `127.0.0.1:<port>`.
 //! * `forward`: `tailscale serve --bg --tcp <port> tcp://127.0.0.1:<port>`.
 //! * Each command has [`TIMEOUT`]; not answering in time is an error.
+//! * A program the driver cannot find (`NotFound`) is Tailscale not
+//!   installed, as is having no program at all.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use async_trait::async_trait;
 use serde_json::Value;
 
-use super::{Vpn, VpnAddress, VpnError};
+use crate::task::{self, CommandSpec, Ran, Step, Task};
+use crate::{VpnAddress, VpnError};
 
 /// How long each `tailscale` command may take.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
@@ -55,11 +60,10 @@ pub struct Tailscale {
     timeout: Duration,
 }
 
-/// What a command gave.
-enum Ran {
-    /// The program is not there.
+/// What a `tailscale` command gave: on failure, its stderr, else its
+/// stdout, trimmed.
+enum Said {
     Missing,
-    /// It ran to the end.
     Done {
         success: bool,
         stdout: Vec<u8>,
@@ -68,29 +72,20 @@ enum Ran {
 }
 
 impl Tailscale {
-    /// The first of [`candidates`] that is there, else none.
-    pub fn find() -> Tailscale {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let program = candidates(std::env::var_os("PATH").as_deref(), home.as_deref())
-            .into_iter()
-            .find(|p| is_executable(p));
-        Tailscale {
-            program,
-            timeout: TIMEOUT,
-        }
+    /// The CLI at `program` (`None`: not installed), each command limited
+    /// to `timeout`.
+    pub(crate) fn new(program: Option<PathBuf>, timeout: Duration) -> Tailscale {
+        Tailscale { program, timeout }
     }
 
-    /// The CLI at `program`, each command limited to `timeout`.
-    pub fn at(program: impl Into<PathBuf>, timeout: Duration) -> Tailscale {
-        Tailscale {
-            program: Some(program.into()),
-            timeout,
-        }
-    }
-
-    /// The CLI it runs, if it found one.
+    /// The CLI it runs, if there is one.
     pub fn program(&self) -> Option<&Path> {
         self.program.as_deref()
+    }
+
+    /// Each command's timeout.
+    pub fn timeout(&self) -> Duration {
+        self.timeout
     }
 
     /// The arguments of `forward` for `port`.
@@ -104,133 +99,138 @@ impl Tailscale {
         ]
     }
 
-    async fn run(&self, args: &[String]) -> Result<Ran, VpnError> {
+    fn run<T: 'static>(
+        &self,
+        args: Vec<String>,
+        then: impl FnOnce(Result<Said, VpnError>) -> Step<T> + Send + 'static,
+    ) -> Step<T> {
         let command_line = format!("tailscale {}", args.join(" "));
         let Some(program) = &self.program else {
-            return Ok(Ran::Missing);
+            return then(Ok(Said::Missing));
         };
-        let mut command = tokio::process::Command::new(program);
-        command
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true);
-        match tokio::time::timeout(self.timeout, command.output()).await {
-            Ok(Ok(output)) => Ok(Ran::Done {
-                success: output.status.success(),
-                stderr: {
-                    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                    if stderr.is_empty() {
-                        // `tailscale serve` says some things on stdout.
-                        String::from_utf8_lossy(&output.stdout).trim().to_string()
-                    } else {
-                        stderr
-                    }
+        let spec = CommandSpec {
+            program: program.clone(),
+            args: args.into_iter().map(Into::into).collect(),
+            env: Vec::new(),
+            timeout: Some(self.timeout),
+        };
+        task::run(spec, command_line, move |ran| {
+            then(ran.map(|ran| match ran {
+                Ran::Missing => Said::Missing,
+                Ran::Done {
+                    status,
+                    stdout,
+                    stderr,
+                } => Said::Done {
+                    success: status.success(),
+                    stderr: {
+                        let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
+                        if stderr.is_empty() {
+                            // `tailscale serve` says some things on stdout.
+                            String::from_utf8_lossy(&stdout).trim().to_string()
+                        } else {
+                            stderr
+                        }
+                    },
+                    stdout,
                 },
-                stdout: output.stdout,
-            }),
-            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(Ran::Missing),
-            Ok(Err(e)) => Err(VpnError {
-                command: command_line,
-                message: e.to_string(),
-            }),
-            Err(_) => Err(VpnError {
-                command: command_line,
-                message: format!("did not finish within {} s", self.timeout.as_secs_f32()),
-            }),
-        }
+            }))
+        })
     }
 
     /// `tailscale status --json`, `None` when not installed or it fails
     /// (tailscaled not running).
-    async fn status(&self) -> Result<Option<Value>, VpnError> {
-        let args = ["status".to_string(), "--json".to_string()];
-        match self.run(&args).await? {
-            Ran::Missing => Ok(None),
-            Ran::Done {
-                success: false,
-                stderr,
-                ..
-            } => {
-                log::debug!("tailscale status --json: {stderr}");
-                Ok(None)
-            }
-            Ran::Done { stdout, .. } => {
-                serde_json::from_slice(&stdout)
-                    .map(Some)
-                    .map_err(|e| VpnError {
+    fn status<T: 'static>(
+        &self,
+        then: impl FnOnce(Result<Option<Value>, VpnError>) -> Step<T> + Send + 'static,
+    ) -> Step<T> {
+        let args = vec!["status".to_string(), "--json".to_string()];
+        self.run(args, move |said| {
+            then(said.and_then(|said| match said {
+                Said::Missing => Ok(None),
+                Said::Done { success: false, .. } => Ok(None),
+                Said::Done { stdout, .. } => serde_json::from_slice(&stdout).map(Some).map_err(
+                    |e| VpnError {
                         command: "tailscale status --json".to_string(),
                         message: format!("not JSON: {e}"),
-                    })
-            }
-        }
-    }
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-#[async_trait]
-impl Vpn for Tailscale {
-    fn name(&self) -> &'static str {
-        "tailscale"
+                    },
+                ),
+            }))
+        })
     }
 
-    async fn running(&self) -> Result<bool, VpnError> {
-        Ok(self.status().await?.as_ref().is_some_and(is_running))
+    /// Whether Tailscale is installed and up.
+    pub fn running(&self) -> Task<bool> {
+        self.status(|status| Step::Done(status.map(|s| s.as_ref().is_some_and(is_running))))
+            .into()
     }
 
-    async fn address(&self, port: u16) -> Result<Option<VpnAddress>, VpnError> {
-        Ok(self
-            .status()
-            .await?
-            .filter(is_running)
-            .and_then(|status| self_dns_name(&status))
-            .map(|host| VpnAddress { host, port }))
+    /// This machine's Tailscale name, with `port`, when it is up.
+    pub fn address(&self, port: u16) -> Task<Option<VpnAddress>> {
+        self.status(move |status| {
+            Step::Done(status.map(|status| {
+                status
+                    .filter(is_running)
+                    .and_then(|status| self_dns_name(&status))
+                    .map(|host| VpnAddress { host, port })
+            }))
+        })
+        .into()
     }
 
-    async fn forwards(&self, port: u16) -> Result<bool, VpnError> {
-        let args = ["serve", "status", "--json"].map(String::from);
-        match self.run(&args).await? {
-            Ran::Missing => Ok(false),
-            Ran::Done {
-                success: false,
-                stderr,
-                ..
-            } => Err(VpnError {
-                command: "tailscale serve status --json".to_string(),
-                message: stderr,
-            }),
-            Ran::Done { stdout, .. } => {
-                // No configuration prints nothing, or `{}`.
-                if stdout.iter().all(u8::is_ascii_whitespace) {
-                    return Ok(false);
-                }
-                let serve: Value = serde_json::from_slice(&stdout).map_err(|e| VpnError {
+    /// Whether `tailscale serve` already forwards `port`.
+    pub fn forwards(&self, port: u16) -> Task<bool> {
+        let args = ["serve", "status", "--json"].map(String::from).to_vec();
+        self.run(args, move |said| {
+            Step::Done(said.and_then(|said| match said {
+                Said::Missing => Ok(false),
+                Said::Done {
+                    success: false,
+                    stderr,
+                    ..
+                } => Err(VpnError {
                     command: "tailscale serve status --json".to_string(),
-                    message: format!("not JSON: {e}"),
-                })?;
-                Ok(forward_present(&serve, port))
-            }
-        }
+                    message: stderr,
+                }),
+                Said::Done { stdout, .. } => {
+                    // No configuration prints nothing, or `{}`.
+                    if stdout.iter().all(u8::is_ascii_whitespace) {
+                        return Ok(false);
+                    }
+                    let serve: Value = serde_json::from_slice(&stdout).map_err(|e| VpnError {
+                        command: "tailscale serve status --json".to_string(),
+                        message: format!("not JSON: {e}"),
+                    })?;
+                    Ok(forward_present(&serve, port))
+                }
+            }))
+        })
+        .into()
     }
 
-    async fn forward(&self, port: u16) -> Result<(), VpnError> {
-        match self.run(&Tailscale::forward_args(port)).await? {
-            Ran::Missing => Err(VpnError {
-                command: self.forward_command(port),
-                message: "tailscale is not installed".to_string(),
-            }),
-            Ran::Done { success: true, .. } => Ok(()),
-            Ran::Done { stderr, .. } => Err(VpnError {
-                command: self.forward_command(port),
-                message: stderr,
-            }),
-        }
+    /// Forward `port` on this machine's Tailscale address to
+    /// `127.0.0.1:<port>`.
+    pub fn forward(&self, port: u16) -> Task<()> {
+        let command = self.forward_command(port);
+        self.run(Tailscale::forward_args(port), move |said| {
+            Step::Done(said.and_then(|said| match said {
+                Said::Missing => Err(VpnError {
+                    command,
+                    message: "tailscale is not installed".to_string(),
+                }),
+                Said::Done { success: true, .. } => Ok(()),
+                Said::Done { stderr, .. } => Err(VpnError {
+                    command,
+                    message: stderr,
+                }),
+            }))
+        })
+        .into()
     }
 
-    fn forward_command(&self, port: u16) -> String {
+    /// The command [`forward`](Self::forward) runs, to print for running
+    /// by hand.
+    pub fn forward_command(&self, port: u16) -> String {
         format!("tailscale {}", Tailscale::forward_args(port).join(" "))
     }
 }
@@ -368,7 +368,7 @@ mod tests {
             Tailscale::forward_args(7347),
             vec!["serve", "--bg", "--tcp", "7347", "tcp://127.0.0.1:7347"]
         );
-        let ts = Tailscale::at("/nonexistent/tailscale", TIMEOUT);
+        let ts = at("/nonexistent/tailscale", TIMEOUT);
         assert_eq!(
             ts.forward_command(7347),
             "tailscale serve --bg --tcp 7347 tcp://127.0.0.1:7347"
@@ -376,26 +376,30 @@ mod tests {
         assert_eq!(TIMEOUT, Duration::from_secs(10));
     }
 
-    /// A stand-in CLI, a shell script in a temporary folder: never the
-    /// real `tailscale`.
-    fn script(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join("tailscale");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
+    use crate::task::VpnAction;
+    use crate::task::recorded::{args, drive, not_found, output, timed_out};
+
+    fn at(program: &str, timeout: Duration) -> Tailscale {
+        Tailscale::new(Some(PathBuf::from(program)), timeout)
     }
 
-    #[tokio::test]
-    async fn a_command_that_does_not_answer_in_time_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let ts = Tailscale::at(script(dir.path(), "sleep 5"), Duration::from_millis(200));
-        let err = ts.running().await.unwrap_err();
+    #[test]
+    fn a_command_that_does_not_answer_in_time_is_an_error() {
+        let ts = at("/opt/homebrew/bin/tailscale", Duration::from_millis(200));
+        let (asked, got) = drive(ts.running(), |_| timed_out());
+        match &asked[..] {
+            [VpnAction::Run(spec)] => {
+                assert_eq!(spec.timeout, Some(Duration::from_millis(200)));
+                assert_eq!(spec.program, Path::new("/opt/homebrew/bin/tailscale"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let err = got.unwrap_err();
         assert_eq!(err.command, "tailscale status --json");
         assert!(err.message.contains("did not finish"), "{err}");
-        let err = ts.forwards(7347).await.unwrap_err();
+        let err = drive(ts.forwards(7347), |_| timed_out()).1.unwrap_err();
         assert_eq!(err.command, "tailscale serve status --json");
-        let err = ts.forward(7347).await.unwrap_err();
+        let err = drive(ts.forward(7347), |_| timed_out()).1.unwrap_err();
         assert_eq!(
             err.command,
             "tailscale serve --bg --tcp 7347 tcp://127.0.0.1:7347"
@@ -403,45 +407,90 @@ mod tests {
         assert!(err.message.contains("did not finish"), "{err}");
     }
 
-    #[tokio::test]
-    async fn the_stand_in_cli_is_read_and_its_arguments_are_the_forward() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("args");
-        let body = format!(
-            r#"echo "$@" >> '{log}'
-case "$1 $2" in
-  "status --json") echo '{{"BackendState":"Running","Self":{{"DNSName":"mini.ts.net."}}}}' ;;
-  "serve status") echo '{{}}' ;;
-  "serve --bg") echo 'Serve is not enabled on your tailnet.' >&2; exit 1 ;;
-esac"#,
-            log = log.display()
-        );
-        let ts = Tailscale::at(script(dir.path(), &body), TIMEOUT);
-        assert!(ts.running().await.unwrap());
+    /// The answers flankr's stand-in CLI gave, recorded: status running as
+    /// `mini.ts.net.`, no serve configuration, and serve refused.
+    fn recorded(action: &VpnAction) -> crate::task::Reply {
+        match args(action).join(" ").as_str() {
+            "status --json" => output(
+                0,
+                "{\"BackendState\":\"Running\",\"Self\":{\"DNSName\":\"mini.ts.net.\"}}\n",
+                "",
+            ),
+            "serve status --json" => output(0, "{}\n", ""),
+            "serve --bg --tcp 7347 tcp://127.0.0.1:7347" => {
+                output(1, "", "Serve is not enabled on your tailnet.\n")
+            }
+            other => panic!("unexpected command: {other}"),
+        }
+    }
+
+    #[test]
+    fn recorded_output_is_read_and_the_arguments_are_the_forward() {
+        let ts = at("/opt/homebrew/bin/tailscale", TIMEOUT);
+        assert!(drive(ts.running(), recorded).1.unwrap());
         assert_eq!(
-            ts.address(7347).await.unwrap(),
+            drive(ts.address(7347), recorded).1.unwrap(),
             Some(VpnAddress {
                 host: "mini.ts.net".into(),
                 port: 7347
             })
         );
-        assert!(!ts.forwards(7347).await.unwrap());
-        let err = ts.forward(7347).await.unwrap_err();
-        assert_eq!(err.message, "Serve is not enabled on your tailnet.");
-        let args = std::fs::read_to_string(&log).unwrap();
-        assert!(
-            args.lines()
-                .any(|l| l == "serve --bg --tcp 7347 tcp://127.0.0.1:7347"),
-            "{args}"
+        assert!(!drive(ts.forwards(7347), recorded).1.unwrap());
+        let (asked, got) = drive(ts.forward(7347), recorded);
+        assert_eq!(
+            got.unwrap_err().message,
+            "Serve is not enabled on your tailnet."
         );
+        assert_eq!(
+            args(&asked[0]),
+            ["serve", "--bg", "--tcp", "7347", "tcp://127.0.0.1:7347"]
+        );
+        match &asked[0] {
+            VpnAction::Run(spec) => {
+                assert!(spec.env.is_empty());
+                assert_eq!(spec.timeout, Some(TIMEOUT));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
-    #[tokio::test]
-    async fn not_installed_is_not_running() {
-        let ts = Tailscale::at("/nonexistent/flankr-test/tailscale", TIMEOUT);
-        assert!(!ts.running().await.unwrap());
-        assert_eq!(ts.address(7347).await.unwrap(), None);
-        assert!(!ts.forwards(7347).await.unwrap());
-        assert!(ts.forward(7347).await.is_err());
+    #[test]
+    fn a_stopped_daemon_and_serve_on_stdout() {
+        let ts = at("/usr/local/bin/tailscale", TIMEOUT);
+        // tailscaled not running: status fails, which is not running.
+        let failing = |_: &VpnAction| output(1, "", "failed to connect to local tailscaled\n");
+        assert!(!drive(ts.running(), failing).1.unwrap());
+        assert_eq!(drive(ts.address(7347), failing).1.unwrap(), None);
+        // serve says why on stdout.
+        let err = drive(ts.forward(7347), |_| output(1, "Serve is off\n", ""))
+            .1
+            .unwrap_err();
+        assert_eq!(err.message, "Serve is off");
+        assert!(drive(ts.forward(7347), |_| output(0, "", "")).1.is_ok());
+    }
+
+    #[test]
+    fn not_installed_is_not_running() {
+        // No program: nothing is asked of the driver.
+        let ts = Tailscale::new(None, TIMEOUT);
+        let (asked, running) = drive(ts.running(), |a| panic!("asked {a:?}"));
+        assert!(asked.is_empty());
+        assert!(!running.unwrap());
+        assert!(ts.address(7347).is_done());
+        assert_eq!(ts.address(7347).into_result().unwrap(), None);
+        assert!(!ts.forwards(7347).into_result().unwrap());
+        assert!(ts.forward(7347).into_result().is_err());
+        // A program the driver cannot find: the same.
+        let ts = at("/nonexistent/hltest/tailscale", TIMEOUT);
+        assert!(!drive(ts.running(), |_| not_found()).1.unwrap());
+        assert_eq!(drive(ts.address(7347), |_| not_found()).1.unwrap(), None);
+        assert!(!drive(ts.forwards(7347), |_| not_found()).1.unwrap());
+        assert_eq!(
+            drive(ts.forward(7347), |_| not_found())
+                .1
+                .unwrap_err()
+                .message,
+            "tailscale is not installed"
+        );
     }
 }

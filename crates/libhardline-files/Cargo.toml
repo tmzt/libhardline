@@ -8,3 +8,10 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+libhardline-core = { path = "../libhardline-core" }
+# Key files are base64, as flankr's FileKeyStore wrote them.
+base64 = "0.22"
+zeroize = "1.8"
+
+[dev-dependencies]
+tempfile = "3"

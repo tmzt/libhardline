@@ -1,0 +1,10 @@
+version = 1
+active = "8b054142add429be"
+
+[[remote]]
+id = "8b054142add429be"
+name = "example.test"
+public_key = "ERERERERERERERERERERERERERERERERERERERERERE="
+addresses = ["example.test:7347"]
+paired_at = 1700000000
+key_name = "noise.static.8b054142add429be"

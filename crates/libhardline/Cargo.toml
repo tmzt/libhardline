@@ -7,4 +7,32 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# No default features: with none, this is libhardline-core (and through it
+# libhardline-proto), sans-IO, with no async runtime and no file I/O. Each
+# feature pulls in one crate and re-exports it as a module.
+default = []
+# The pairing server: key file, authorized keys, address choice, offers.
+server = ["dep:libhardline-server"]
+# The VPN providers, as `libhardline::vpn`.
+vpn-tailscale = ["dep:libhardline-vpn", "libhardline-vpn/vpn-tailscale"]
+vpn-bitmot = ["dep:libhardline-vpn", "libhardline-vpn/vpn-bitmot"]
+# JSON-RPC 2.0 types for a protocol number the app chooses.
+jsonrpc = ["dep:libhardline-jsonrpc"]
+# The file-backed key vault and blob store.
+files = ["dep:libhardline-files"]
+# The tokio adapter, as `libhardline::tokio`.
+tokio = ["dep:libhardline-tokio"]
+# The futures-io adapter, as `libhardline::futures`. It needs no tokio; tokio
+# code reaches it through the `async-compat` crate, which the app adds itself
+# (that crate depends on tokio, so libhardline does not).
+async-compat = ["dep:libhardline-async"]
+
 [dependencies]
+libhardline-core = { path = "../libhardline-core" }
+libhardline-server = { path = "../libhardline-server", optional = true }
+libhardline-vpn = { path = "../libhardline-vpn", optional = true }
+libhardline-jsonrpc = { path = "../libhardline-jsonrpc", optional = true }
+libhardline-files = { path = "../libhardline-files", optional = true }
+libhardline-tokio = { path = "../libhardline-tokio", optional = true }
+libhardline-async = { path = "../libhardline-async", optional = true }

@@ -403,6 +403,15 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "libhardline"
 version = "0.1.0"
+dependencies = [
+ "libhardline-async",
+ "libhardline-core",
+ "libhardline-files",
+ "libhardline-jsonrpc",
+ "libhardline-server",
+ "libhardline-tokio",
+ "libhardline-vpn",
+]
 
 [[package]]
 name = "libhardline-async"

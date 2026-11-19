@@ -237,3 +237,50 @@ plan leaves open, and one note for the facade:
    `libhardline-async` alone and leaves the `async-compat` crate to the
    caller. `cargo tree -p libhardline-async -e normal` shows no tokio;
    tokio and async-compat are dev-dependencies, for one test.
+
+## 2026-11-19 17:57 EST — libhardline-server: pairing offers and the Server builder
+
+Plan: flankr's `docs/design/20261119_02_LIBHARDLINE_EXTRACTION_PLAN.md`,
+step 5 (decision 3's `pair_mode.rs` and `mod.rs` rows, decisions 7 and
+8). Small departures from the sketches, needed for a server with no I/O
+or clock of its own:
+
+1. **`Offer`, not a second `PairSession`.** The core's `PairSession` is
+   one request's NK session; the server's run is `pair_mode::Offer`.
+   `Server::offer_pairing(timeout, addresses, now)` takes the caller's
+   clock and the addresses (from `Server::offer_addresses`, since what is
+   bound and what the VPN reached are the adapter's), and refuses a
+   timeout under 1 s or over 300 s. `timeout_secs(Option<u16>)` keeps
+   today's check and message for the app's own parameter.
+2. **Sessions by number.** The caller feeds each session's events with
+   `handle_session_event(session: u64, &PairEvent, now) -> Option<PairAck>`
+   (`None`: no reply, the offer is closed) and carries out
+   `OfferOutput::Result { session, result }` with
+   `PairSession::result`. Expiry is `poll_timeout()` and
+   `handle_timeout(now)`; `OfferOutput::Event` carries
+   `OfferEvent::Request { words, device, key, expires_in_secs }` and
+   `OfferEvent::Ended(Expired | Cancelled | Closed)`.
+3. **The answer.** `accept(name, roles, replace, now) -> Accepted { entry,
+   replaced }` and `deny(now)`. The name check (1 to 64 of letters,
+   digits, `.`, `_`, `-`) and `auth::add` are the offer's; which roles
+   exist is the app's: an app that refuses the roles calls `deny` and
+   reports its own error, which ends the run as today.
+4. **The device-code fallback** moved too, as `hold_code(code, now)`.
+5. **`close()`** ends an offer for good (the next `link.pair_begin`, or
+   the asking connection closing): a held device is told `Refused`, an
+   open run emits `Ended(Closed)` (the app's `replaced`, or ignored), and
+   later requests get no reply. The run's owner connection and the
+   `already_paired` lookup stay in the app (`Server::authorized()` reads
+   the file).
+6. **The builder** requires `profile`, `key_file`, `authorized_keys`,
+   `auth_header` and `addresses` (no defaults); `.vpn(Vpn)` is behind the
+   feature `vpn` and takes a built `libhardline_vpn::Vpn`, whose own
+   builder requires the service prefix, so the server has no
+   `service_prefix` of its own. `build()` reads or creates the key file
+   with std::fs, as the crate owns the key-file and authorized-keys
+   formats; `authorize`, `accept` and `revoke` read and write the
+   authorized-keys file.
+7. **`ack_written(session)`.** The caller reports that an accepted ack
+   was written; only then is `OfferEvent::Request` emitted, as today the
+   request is announced after the ack is sent. A failed write ends the
+   session, which reads as a cancel with no announcement, as today.

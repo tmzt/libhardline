@@ -19,3 +19,9 @@ First release, extracted from flankr (no earlier version).
 - Added: the sans-IO `Connection` with `Output` and `Event`, `Incoming`, `Mode`, `PairRequest`, `PairSession`, `PairEvent`, `generate_offer`.
 - Added: `Client` and `ClientBuilder`, `StaticKey`, `StaticKeypair`, `VaultStaticKey`, `Backoff`, `LinkError`, `CloseReason`.
 - Added: the remotes list (`RemoteId`, `ServerRecord`, `Remotes`, `RemoteInfo`, `RemotesStore`), `read_pairing` and `PastedLink`, `scan::read` and `Pairing`.
+
+## libhardline-server 0.1.0 — 2026-11-19 (the commit tagged `libhardline-server-v0.1.0`)
+
+First release, extracted from flankr (no earlier version).
+
+- Added: `Server` and `ServerBuilder`, `Offer` and its events, `AuthEntry`, `AuthFile`, `keyfile`, `AddressPolicy`, `Machine`, `FakeMachine`.

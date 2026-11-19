@@ -8,6 +8,7 @@ members = [
     "crates/libhardline-jsonrpc",
     "crates/libhardline-tokio",
     "crates/libhardline-async",
+    "crates/libhardline-files",
 ]
 
 [workspace.package]

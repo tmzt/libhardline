@@ -1,0 +1,10 @@
+[package]
+name = "libhardline-files"
+version = "0.1.0"
+description = "libhardline's file-backed key vault and blob store"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

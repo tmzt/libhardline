@@ -1,0 +1,10 @@
+[package]
+name = "libhardline"
+version = "0.1.0"
+description = "libhardline: a paired Noise link between an app and its backend (facade)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

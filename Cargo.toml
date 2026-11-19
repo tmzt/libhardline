@@ -9,6 +9,7 @@ members = [
     "crates/libhardline-tokio",
     "crates/libhardline-async",
     "crates/libhardline-files",
+    "crates/libhardline",
 ]
 
 [workspace.package]

@@ -1,0 +1,10 @@
+[package]
+name = "libhardline-tokio"
+version = "0.1.0"
+description = "libhardline's tokio adapter"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

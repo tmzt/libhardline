@@ -6,6 +6,7 @@ members = [
     "crates/libhardline-server",
     "crates/libhardline-vpn",
     "crates/libhardline-jsonrpc",
+    "crates/libhardline-tokio",
 ]
 
 [workspace.package]

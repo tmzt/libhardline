@@ -1,23 +1,19 @@
-//! Six BIP-39 words: the pairing words and the fingerprint words
-//! (docs/design/20261028_01_MULTIPLE_REMOTES_PLAN.md, the 14:37 EDT
-//! amendment's items 1.4 and 3).
+//! Six BIP-39 words: the pairing words and the fingerprint words.
 //!
 //! Both take the first 66 bits of a BLAKE2s-256 digest, big-endian (the
 //! first 8 bytes and the top 2 bits of the 9th), as six 11-bit indexes into
 //! the BIP-39 English word list of 2048 words, first index first.
 //!
-//! * The **pairing words** ([`pairing_words`]) hash
-//!   [`PAIRING_WORDS_CONTEXT`], the daemon's static key, the `flankr pair`
-//!   run's offer and the device's static key, in that order. `flankr pair`
-//!   and the phone both show them; the owner types **yes** on the Mac only
-//!   when they match. They bind the request to both keys and the offer, so
-//!   a substituted link or device key shows different words.
+//! * The **pairing words** ([`pairing_words`]) hash the profile's
+//!   [`words_context`](Profile::words_context), the server's static key,
+//!   the pairing run's offer and the device's static key, in that order.
+//!   Both sides show them, and the owner accepts the request only when
+//!   they match. They bind the request to both keys and the offer, so a
+//!   substituted link or device key shows different words.
 //! * The **fingerprint words** ([`fingerprint_words`]) are the same
-//!   66 bits of [`fingerprint`](super::fingerprint) (BLAKE2s-256 of the
-//!   daemon's key alone): how a daemon's identity is compared by eye. The
-//!   hex [`fingerprint_text`](super::fingerprint_text) stays a label.
-//!
-//! The two are shown labelled "pairing words" and "daemon fingerprint".
+//!   66 bits of [`fingerprint`] (BLAKE2s-256 of the server's key alone):
+//!   how a server's identity is compared by eye. The hex
+//!   [`fingerprint_text`](crate::fingerprint_text) stays a label.
 //!
 //! The word list is the `bip39` crate's English list (CC0-1.0, the list of
 //! the BIP-39 specification, SHA-256 of its text file
@@ -26,24 +22,22 @@
 
 use blake2::{Blake2s256, Digest};
 
-use super::{KEY_LEN, OFFER_LEN, fingerprint};
+use crate::{KEY_LEN, OFFER_LEN, Profile, fingerprint};
 
 /// The number of words in a pairing or fingerprint phrase.
 pub const WORD_COUNT: usize = 6;
 
-/// What the pairing words' hash starts with, before the keys and the offer.
-pub const PAIRING_WORDS_CONTEXT: &[u8] = b"flankr.pair.words/1";
-
-/// The six pairing words: the first 66 bits of BLAKE2s-256 over
-/// [`PAIRING_WORDS_CONTEXT`], `server_key`, `offer` and `device_key`, as
-/// six BIP-39 English words.
+/// The six pairing words: the first 66 bits of BLAKE2s-256 over the
+/// profile's [`words_context`](Profile::words_context), `server_key`,
+/// `offer` and `device_key`, as six BIP-39 English words.
 pub fn pairing_words(
+    profile: &Profile,
     server_key: &[u8; KEY_LEN],
     offer: &[u8; OFFER_LEN],
     device_key: &[u8; KEY_LEN],
 ) -> [&'static str; WORD_COUNT] {
     let mut hasher = Blake2s256::new();
-    hasher.update(PAIRING_WORDS_CONTEXT);
+    hasher.update(&profile.words_context);
     hasher.update(server_key);
     hasher.update(offer);
     hasher.update(device_key);
@@ -52,14 +46,15 @@ pub fn pairing_words(
 
 /// [`pairing_words`] joined by single spaces.
 pub fn pairing_words_text(
+    profile: &Profile,
     server_key: &[u8; KEY_LEN],
     offer: &[u8; OFFER_LEN],
     device_key: &[u8; KEY_LEN],
 ) -> String {
-    pairing_words(server_key, offer, device_key).join(" ")
+    pairing_words(profile, server_key, offer, device_key).join(" ")
 }
 
-/// The daemon's fingerprint as six words: the first 66 bits of
+/// The server's fingerprint as six words: the first 66 bits of
 /// [`fingerprint`] as six BIP-39 English words.
 pub fn fingerprint_words(key: &[u8; KEY_LEN]) -> [&'static str; WORD_COUNT] {
     words_of(&fingerprint(key))
@@ -86,6 +81,12 @@ fn words_of(digest: &[u8; 32]) -> [&'static str; WORD_COUNT] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// flankr's profile (its first user), whose words context is
+    /// `flankr.pair.words/1`: these vectors are its compatibility check.
+    fn flankr() -> Profile {
+        Profile::builder().url_scheme("flankr").build().unwrap()
+    }
 
     fn counting<const N: usize>() -> [u8; N] {
         std::array::from_fn(|i| i as u8)
@@ -115,16 +116,16 @@ mod tests {
     #[test]
     fn pairing_word_vectors() {
         assert_eq!(
-            pairing_words(&[0; KEY_LEN], &[0; OFFER_LEN], &[0; KEY_LEN]),
+            pairing_words(&flankr(), &[0; KEY_LEN], &[0; OFFER_LEN], &[0; KEY_LEN]),
             ["east", "alcohol", "team", "sell", "length", "dose"]
         );
         assert_eq!(
-            pairing_words_text(&counting(), &counting(), &[8; KEY_LEN]),
+            pairing_words_text(&flankr(), &counting(), &counting(), &[8; KEY_LEN]),
             "brisk finish enemy kiss spend select"
         );
         // The keys swapped: different words.
         assert_eq!(
-            pairing_words_text(&[8; KEY_LEN], &counting(), &counting()),
+            pairing_words_text(&flankr(), &[8; KEY_LEN], &counting(), &counting()),
             "wall select mention direct close cradle"
         );
     }
@@ -157,18 +158,19 @@ mod tests {
 
     #[test]
     fn each_input_changes_the_pairing_words() {
-        let base = pairing_words(&[1; KEY_LEN], &[2; OFFER_LEN], &[3; KEY_LEN]);
+        let p = flankr();
+        let base = pairing_words(&p, &[1; KEY_LEN], &[2; OFFER_LEN], &[3; KEY_LEN]);
         assert_ne!(
             base,
-            pairing_words(&[9; KEY_LEN], &[2; OFFER_LEN], &[3; KEY_LEN])
+            pairing_words(&p, &[9; KEY_LEN], &[2; OFFER_LEN], &[3; KEY_LEN])
         );
         assert_ne!(
             base,
-            pairing_words(&[1; KEY_LEN], &[9; OFFER_LEN], &[3; KEY_LEN])
+            pairing_words(&p, &[1; KEY_LEN], &[9; OFFER_LEN], &[3; KEY_LEN])
         );
         assert_ne!(
             base,
-            pairing_words(&[1; KEY_LEN], &[2; OFFER_LEN], &[9; KEY_LEN])
+            pairing_words(&p, &[1; KEY_LEN], &[2; OFFER_LEN], &[9; KEY_LEN])
         );
     }
 }

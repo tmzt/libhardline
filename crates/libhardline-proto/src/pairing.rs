@@ -1,44 +1,42 @@
-//! The pairing string and the device code (plan 02, amendment of
-//! 23:07 EDT: pairing by public keys, with no shared secret).
+//! The pairing string and the device code.
 //!
 //! The pairing string's payload, as bytes: version (1 byte, `3`, or `2`
 //! without an offer), the server's public key (32), addresses (1-byte
 //! count, then each a 1-byte length and `host:port` in UTF-8), in version
-//! 3 the offer (16 bytes; plan 20261028_01, the 13:59 and 14:37 EDT
-//! amendments), and a checksum: the first 4 bytes of BLAKE2s-256 over
-//! every field before it. The text form is `flankr1` followed by the
-//! payload in base58 with the Bitcoin alphabet. It holds no secret, so it
-//! may be shown, logged or kept freely: the offer only names one
-//! `flankr pair` run, and the six pairing words bind it.
+//! 3 the offer (16 bytes), and a checksum: the first 4 bytes of
+//! BLAKE2s-256 over every field before it. The text form is the profile's
+//! [`pairing_prefix`](Profile::pairing_prefix) followed by the payload in
+//! base58 with the Bitcoin alphabet. It holds no secret, so it may be
+//! shown, logged or kept freely: the offer only names one pairing run,
+//! and the six pairing words bind it.
 //!
 //! A payload with an offer is written as version 3, one without as version
 //! 2; both are read. A decoder older than version 3 refuses a version 3
-//! payload as unknown, so the phone is updated before the daemon.
+//! payload as unknown, so a device is updated before its server.
 //!
-//! The pairing URL (plan 20261022_06, decision 1, as amended at 23:07 EDT)
-//! is `flankr://<host>:<port>/pair#<pairing string>`: the address a phone
-//! reaches the server at, and the string. A QR code carries it.
+//! The pairing URL is `<scheme>://<host>:<port>/pair#<pairing string>`:
+//! the address a phone reaches the server at, and the string. A QR code
+//! carries it.
 //!
 //! The device code is what the device shows for the user to paste into
-//! `flankr pair`: version (1 byte, `1`), the device's public key (32), its
-//! name (1-byte length, then 1 to 32 bytes of ASCII letters, digits, `-`,
-//! `_` or `.`), and a checksum: the first 4 bytes of BLAKE2s-256 over the
-//! **server's** public key, then every field before it. The text form is
-//! `flankrkey1` and base58. Because the checksum covers the server's key, a
-//! code made for another server, or mistyped, fails it.
+//! the server's pairing prompt: version (1 byte, `1`), the device's public
+//! key (32), its name (1-byte length, then 1 to 32 bytes of ASCII letters,
+//! digits, `-`, `_` or `.`), and a checksum: the first 4 bytes of
+//! BLAKE2s-256 over the **server's** public key, then every field before
+//! it. The text form is the profile's
+//! [`device_code_prefix`](Profile::device_code_prefix) and base58. Because
+//! the checksum covers the server's key, a code made for another server,
+//! or mistyped, fails it.
 
 use std::fmt;
 
 use blake2::{Blake2s256, Digest};
 
-use super::KEY_LEN;
+use crate::wire::{Field, Layout, Reader, WireError, Writer};
+use crate::{KEY_LEN, Profile};
 
-/// The pairing string's prefix.
-pub const PAIRING_PREFIX: &str = "flankr1";
-/// The pairing URL's scheme.
-pub const PAIRING_URL_SCHEME: &str = "flankr";
 /// The pairing URL's path.
-const PAIRING_URL_PATH: &str = "/pair";
+pub const PAIRING_URL_PATH: &str = "/pair";
 
 /// The pairing payload version this crate writes for a payload with an
 /// offer, and reads.
@@ -49,8 +47,6 @@ pub const PAIRING_VERSION_NO_OFFER: u8 = 2;
 /// The length of a pairing offer.
 pub const OFFER_LEN: usize = 16;
 
-/// The device code's prefix.
-pub const DEVICE_CODE_PREFIX: &str = "flankrkey1";
 /// The device code version this crate writes and reads.
 pub const DEVICE_CODE_VERSION: u8 = 1;
 /// The longest device name, in bytes.
@@ -65,9 +61,26 @@ pub struct PairingPayload {
     pub server_key: [u8; KEY_LEN],
     /// The server's addresses, `host:port`, in order of preference.
     pub addresses: Vec<String>,
-    /// The `flankr pair` run's random offer, which a pairing request must
+    /// The pairing run's random offer, which a pairing request must
     /// carry; `None` in a version 2 payload.
     pub offer: Option<[u8; OFFER_LEN]>,
+}
+
+crate::wire! {
+    /// A device code's bytes, before base58: a device's key and the name
+    /// it chose, checked against the server's key. The text form is the
+    /// profile's device-code prefix and the bytes in base58.
+    pub struct DeviceCodeV1 {
+        /// `DEVICE_CODE_VERSION`, 1.
+        version: u8,
+        /// The device's static X25519 public key.
+        key: [u8; 32],
+        /// 1 to 32 bytes of ASCII letters, digits, `-`, `_` or `.`.
+        name: bytes<len u8>,
+        /// The first 4 bytes of BLAKE2s-256 over the server's public key,
+        /// then every field before this one.
+        checksum: [u8; 4],
+    }
 }
 
 /// What a device code carries: the device's key and the name it chose.
@@ -83,8 +96,8 @@ pub struct DeviceCode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PairingStringError {
-    /// The text does not start with `flankr1` (a pairing string) or
-    /// `flankrkey1` (a device code).
+    /// The text does not start with the profile's pairing prefix (a
+    /// pairing string) or device-code prefix (a device code).
     BadPrefix,
     /// A character outside the base58 alphabet.
     BadBase58,
@@ -99,7 +112,7 @@ pub enum PairingStringError {
     TooManyAddresses,
     /// Encoding: an address longer than 255 bytes.
     AddressTooLong,
-    /// A pairing URL that is not `flankr://<host>:<port>/pair#<string>`
+    /// A pairing URL that is not `<scheme>://<host>:<port>/pair#<string>`
     /// with a host the payload carries, or a payload with no address.
     BadUrl,
     /// A device name that is not 1 to 32 bytes of ASCII letters, digits,
@@ -111,7 +124,7 @@ impl fmt::Display for PairingStringError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let what = match self {
             PairingStringError::BadPrefix => {
-                "it does not start with \"flankr1\" (or \"flankrkey1\" for a device code)"
+                "it does not start with the pairing prefix (or the device-code prefix)"
             }
             PairingStringError::BadBase58 => "it has a character outside base58",
             PairingStringError::BadChecksum => "its checksum does not match",
@@ -122,7 +135,7 @@ impl fmt::Display for PairingStringError {
             PairingStringError::TooManyAddresses => "there are more than 255 addresses",
             PairingStringError::AddressTooLong => "an address is longer than 255 bytes",
             PairingStringError::BadUrl => {
-                "it is not a flankr://<host>:<port>/pair# URL for one of its addresses"
+                "it is not a <scheme>://<host>:<port>/pair# URL for one of its addresses"
             }
             PairingStringError::BadName => {
                 "the name is not 1 to 32 ASCII letters, digits, '-', '_' or '.'"
@@ -134,29 +147,75 @@ impl fmt::Display for PairingStringError {
 
 impl std::error::Error for PairingStringError {}
 
+impl From<WireError> for PairingStringError {
+    fn from(_: WireError) -> Self {
+        PairingStringError::Malformed
+    }
+}
+
+/// The pairing payload's layout, written by hand: its addresses are a
+/// list of length-prefixed strings and its offer depends on its version.
+pub(crate) const PAIRING_PAYLOAD_LAYOUT: Layout = Layout {
+    name: "PairingPayload",
+    doc: "A pairing string's bytes, before base58: the server's key and where to reach it. \
+          The text form is the profile's pairing prefix and the bytes in base58 (Bitcoin \
+          alphabet); the pairing URL is `<scheme>://<host>:<port>/pair#<pairing string>`.",
+    fields: &[
+        Field {
+            name: "version",
+            kind: "u8",
+            bytes: "1",
+            meaning: "3 with an offer, 2 without.",
+        },
+        Field {
+            name: "server_key",
+            kind: "[u8; 32]",
+            bytes: "32",
+            meaning: "The server's static X25519 public key.",
+        },
+        Field {
+            name: "addresses",
+            kind: "list<bytes<len u8>, count u8>",
+            bytes: "1 + Σ(1 + n)",
+            meaning: "The server's addresses, `host:port` in UTF-8, in order of preference.",
+        },
+        Field {
+            name: "offer",
+            kind: "[u8; 16]",
+            bytes: "16",
+            meaning: "Version 3 only: the pairing run's random offer.",
+        },
+        Field {
+            name: "checksum",
+            kind: "[u8; 4]",
+            bytes: "4",
+            meaning: "The first 4 bytes of BLAKE2s-256 over every field before this one.",
+        },
+    ],
+};
+
 impl PairingPayload {
     /// The binary payload, with its checksum.
     pub fn to_bytes(&self) -> Result<Vec<u8>, PairingStringError> {
-        let mut out = Vec::with_capacity(1 + KEY_LEN + 64 + OFFER_LEN);
-        out.push(match self.offer {
+        let mut w = Writer::new();
+        w.u8(match self.offer {
             Some(_) => PAIRING_VERSION,
             None => PAIRING_VERSION_NO_OFFER,
         });
-        out.extend_from_slice(&self.server_key);
+        w.array(&self.server_key);
         let count =
             u8::try_from(self.addresses.len()).map_err(|_| PairingStringError::TooManyAddresses)?;
-        out.push(count);
+        w.u8(count);
         for addr in &self.addresses {
-            let len = u8::try_from(addr.len()).map_err(|_| PairingStringError::AddressTooLong)?;
-            out.push(len);
-            out.extend_from_slice(addr.as_bytes());
+            w.bytes_u8(addr.as_bytes())
+                .map_err(|_| PairingStringError::AddressTooLong)?;
         }
         if let Some(offer) = &self.offer {
-            out.extend_from_slice(offer);
+            w.array(offer);
         }
-        let sum = blake2s_prefix(&[&out]);
-        out.extend_from_slice(&sum);
-        Ok(out)
+        let sum = blake2s_prefix(&[w.as_bytes()]);
+        w.array(&sum);
+        Ok(w.into_vec())
     }
 
     /// Reads a binary payload: checksum first, then version, then fields.
@@ -164,22 +223,19 @@ impl PairingPayload {
     /// version, such as 1 (with a secret), is
     /// [`PairingStringError::UnknownVersion`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PairingStringError> {
-        let mut r = Reader(checked(bytes, &[])?);
+        let mut r = Reader::new(checked(bytes, &[])?);
         let version = r.u8()?;
         if version != PAIRING_VERSION && version != PAIRING_VERSION_NO_OFFER {
             return Err(PairingStringError::UnknownVersion(version));
         }
         let server_key = r.array()?;
-        let count = r.u8()?;
-        let addresses = (0..count)
-            .map(|_| r.string())
-            .collect::<Result<Vec<_>, _>>()?;
+        let addresses = read_strings(&mut r)?;
         let offer = if version == PAIRING_VERSION {
             Some(r.array()?)
         } else {
             None
         };
-        r.end()?;
+        r.finish()?;
         Ok(PairingPayload {
             server_key,
             addresses,
@@ -187,20 +243,21 @@ impl PairingPayload {
         })
     }
 
-    /// The text form: `flankr1` and the payload in base58.
-    pub fn encode(&self) -> Result<String, PairingStringError> {
+    /// The text form: the profile's pairing prefix and the payload in
+    /// base58.
+    pub fn encode(&self, profile: &Profile) -> Result<String, PairingStringError> {
         let bytes = self.to_bytes()?;
         Ok(format!(
-            "{PAIRING_PREFIX}{}",
+            "{}{}",
+            profile.pairing_prefix,
             bs58::encode(bytes).into_string()
         ))
     }
 
-    /// The pairing URL: `flankr://<host>:<port>/pair#<string>`, where
-    /// `<host>:<port>` is the first address that is not loopback (with
-    /// `tailscale serve`, the Tailscale name), or the first address if all
-    /// are.
-    pub fn url(&self) -> Result<String, PairingStringError> {
+    /// The pairing URL: `<scheme>://<host>:<port>/pair#<string>`, where
+    /// `<host>:<port>` is the first address that is not loopback, or the
+    /// first address if all are.
+    pub fn url(&self, profile: &Profile) -> Result<String, PairingStringError> {
         let address = self
             .addresses
             .iter()
@@ -208,8 +265,9 @@ impl PairingPayload {
             .or_else(|| self.addresses.first())
             .ok_or(PairingStringError::BadUrl)?;
         Ok(format!(
-            "{PAIRING_URL_SCHEME}://{address}{PAIRING_URL_PATH}#{}",
-            self.encode()?
+            "{}://{address}{PAIRING_URL_PATH}#{}",
+            profile.url_scheme,
+            self.encode(profile)?
         ))
     }
 
@@ -221,36 +279,52 @@ impl PairingPayload {
     /// Reads the text form or the pairing URL. Surrounding whitespace, as
     /// from a paste or a scan, is ignored. A URL's host must be one of the
     /// payload's addresses.
-    pub fn decode(s: &str) -> Result<Self, PairingStringError> {
+    pub fn decode(profile: &Profile, s: &str) -> Result<Self, PairingStringError> {
         let s = s.trim();
-        let Some(rest) = s
-            .strip_prefix(PAIRING_URL_SCHEME)
-            .and_then(|r| r.strip_prefix("://"))
-        else {
-            return Self::decode_string(s);
-        };
+        match after_scheme(profile, s) {
+            Some(rest) => Self::read_url_rest(profile, rest),
+            None => Self::decode_string(profile, s),
+        }
+    }
+
+    /// Reads the pairing URL only; the bare text form is
+    /// [`PairingStringError::BadUrl`]. Surrounding whitespace is ignored.
+    pub fn from_url(profile: &Profile, s: &str) -> Result<Self, PairingStringError> {
+        let rest = after_scheme(profile, s.trim()).ok_or(PairingStringError::BadUrl)?;
+        Self::read_url_rest(profile, rest)
+    }
+
+    fn read_url_rest(profile: &Profile, rest: &str) -> Result<Self, PairingStringError> {
         let (before, string) = rest.split_once('#').ok_or(PairingStringError::BadUrl)?;
         let address = before
             .strip_suffix(PAIRING_URL_PATH)
             .ok_or(PairingStringError::BadUrl)?;
-        let payload = Self::decode_string(string)?;
+        let payload = Self::decode_string(profile, string)?;
         if !payload.addresses.iter().any(|a| a == address) {
             return Err(PairingStringError::BadUrl);
         }
         Ok(payload)
     }
 
-    fn decode_string(s: &str) -> Result<Self, PairingStringError> {
-        Self::from_bytes(&from_base58(s, PAIRING_PREFIX)?)
+    fn decode_string(profile: &Profile, s: &str) -> Result<Self, PairingStringError> {
+        Self::from_bytes(&from_base58(s, &profile.pairing_prefix)?)
     }
 }
 
-impl std::str::FromStr for PairingPayload {
-    type Err = PairingStringError;
+/// A 1-byte count, then each a `bytes<len u8>` in UTF-8.
+fn read_strings(r: &mut Reader<'_>) -> Result<Vec<String>, PairingStringError> {
+    let count = r.u8()?;
+    (0..count)
+        .map(|_| {
+            String::from_utf8(r.bytes_u8()?.to_vec()).map_err(|_| PairingStringError::Malformed)
+        })
+        .collect()
+}
 
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::decode(s)
-    }
+/// What follows `<scheme>://`, if `s` starts with it.
+fn after_scheme<'a>(profile: &Profile, s: &'a str) -> Option<&'a str> {
+    s.strip_prefix(&*profile.url_scheme)
+        .and_then(|r| r.strip_prefix("://"))
 }
 
 impl DeviceCode {
@@ -263,42 +337,53 @@ impl DeviceCode {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     }
 
-    /// The text form for the server whose key is `server_key`:
-    /// `flankrkey1` and the code in base58.
-    pub fn encode(&self, server_key: &[u8; KEY_LEN]) -> Result<String, PairingStringError> {
+    /// The text form for the server whose key is `server_key`: the
+    /// profile's device-code prefix and the code in base58.
+    pub fn encode(
+        &self,
+        profile: &Profile,
+        server_key: &[u8; KEY_LEN],
+    ) -> Result<String, PairingStringError> {
         if !Self::valid_name(&self.name) {
             return Err(PairingStringError::BadName);
         }
-        let mut out = Vec::with_capacity(1 + KEY_LEN + 1 + self.name.len() + CHECKSUM_LEN);
-        out.push(DEVICE_CODE_VERSION);
-        out.extend_from_slice(&self.key);
-        out.push(self.name.len() as u8);
-        out.extend_from_slice(self.name.as_bytes());
-        let sum = blake2s_prefix(&[server_key, &out]);
-        out.extend_from_slice(&sum);
+        let mut code = DeviceCodeV1 {
+            version: DEVICE_CODE_VERSION,
+            key: self.key,
+            name: self.name.as_bytes().to_vec(),
+            checksum: [0; CHECKSUM_LEN],
+        };
+        let bytes = code.to_bytes()?;
+        code.checksum = blake2s_prefix(&[server_key, &bytes[..bytes.len() - CHECKSUM_LEN]]);
         Ok(format!(
-            "{DEVICE_CODE_PREFIX}{}",
-            bs58::encode(out).into_string()
+            "{}{}",
+            profile.device_code_prefix,
+            bs58::encode(code.to_bytes()?).into_string()
         ))
     }
 
     /// Reads the text form, checking it against `server_key`.
     /// Surrounding whitespace is ignored. A code made for another server
     /// fails as [`PairingStringError::BadChecksum`].
-    pub fn decode(s: &str, server_key: &[u8; KEY_LEN]) -> Result<Self, PairingStringError> {
-        let bytes = from_base58(s.trim(), DEVICE_CODE_PREFIX)?;
-        let mut r = Reader(checked(&bytes, server_key)?);
-        let version = r.u8()?;
-        if version != DEVICE_CODE_VERSION {
-            return Err(PairingStringError::UnknownVersion(version));
+    pub fn decode(
+        profile: &Profile,
+        s: &str,
+        server_key: &[u8; KEY_LEN],
+    ) -> Result<Self, PairingStringError> {
+        let bytes = from_base58(s.trim(), &profile.device_code_prefix)?;
+        let body = checked(&bytes, server_key)?;
+        if body[0] != DEVICE_CODE_VERSION {
+            return Err(PairingStringError::UnknownVersion(body[0]));
         }
-        let key = r.array()?;
-        let name = r.string()?;
-        r.end()?;
+        let code = DeviceCodeV1::from_bytes(&bytes)?;
+        let name = String::from_utf8(code.name).map_err(|_| PairingStringError::Malformed)?;
         if !Self::valid_name(&name) {
             return Err(PairingStringError::BadName);
         }
-        Ok(DeviceCode { key, name })
+        Ok(DeviceCode {
+            key: code.key,
+            name,
+        })
     }
 }
 
@@ -312,8 +397,8 @@ fn from_base58(s: &str, prefix: &str) -> Result<Vec<u8>, PairingStringError> {
         .map_err(|_| PairingStringError::BadBase58)
 }
 
-/// The body of `bytes`, once its trailing checksum matches BLAKE2s-256 of
-/// `salt` then the body.
+/// The body of `bytes`, at least one byte long, once its trailing checksum
+/// matches BLAKE2s-256 of `salt` then the body.
 fn checked<'a>(bytes: &'a [u8], salt: &[u8]) -> Result<&'a [u8], PairingStringError> {
     if bytes.len() < 1 + CHECKSUM_LEN {
         return Err(PairingStringError::Malformed);
@@ -346,42 +431,6 @@ fn blake2s_prefix(parts: &[&[u8]]) -> [u8; CHECKSUM_LEN] {
     [digest[0], digest[1], digest[2], digest[3]]
 }
 
-struct Reader<'a>(&'a [u8]);
-
-impl Reader<'_> {
-    fn take(&mut self, n: usize) -> Result<&[u8], PairingStringError> {
-        if self.0.len() < n {
-            return Err(PairingStringError::Malformed);
-        }
-        let (head, tail) = self.0.split_at(n);
-        self.0 = tail;
-        Ok(head)
-    }
-
-    fn u8(&mut self) -> Result<u8, PairingStringError> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], PairingStringError> {
-        self.take(N)?
-            .try_into()
-            .map_err(|_| PairingStringError::Malformed)
-    }
-
-    fn string(&mut self) -> Result<String, PairingStringError> {
-        let len = usize::from(self.u8()?);
-        String::from_utf8(self.take(len)?.to_vec()).map_err(|_| PairingStringError::Malformed)
-    }
-
-    fn end(&self) -> Result<(), PairingStringError> {
-        if self.0.is_empty() {
-            Ok(())
-        } else {
-            Err(PairingStringError::Malformed)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,25 +438,22 @@ mod tests {
     fn payload(offer: Option<[u8; OFFER_LEN]>) -> PairingPayload {
         PairingPayload {
             server_key: [7; KEY_LEN],
-            addresses: vec!["box.tail1234.ts.net:7347".into(), "127.0.0.1:7347".into()],
+            addresses: vec!["box.example.test:7347".into(), "127.0.0.1:7347".into()],
             offer,
         }
     }
 
-    /// The decoder of 0.4.3 and before, which read version 2 only: kept
+    /// An older decoder, which read version 2 only: kept
     /// here to show what an older app does with a version 3 link.
     fn decode_v2_only(bytes: &[u8]) -> Result<PairingPayload, PairingStringError> {
-        let mut r = Reader(checked(bytes, &[])?);
+        let mut r = Reader::new(checked(bytes, &[])?);
         let version = r.u8()?;
         if version != 2 {
             return Err(PairingStringError::UnknownVersion(version));
         }
         let server_key = r.array()?;
-        let count = r.u8()?;
-        let addresses = (0..count)
-            .map(|_| r.string())
-            .collect::<Result<Vec<_>, _>>()?;
-        r.end()?;
+        let addresses = read_strings(&mut r)?;
+        r.finish()?;
         Ok(PairingPayload {
             server_key,
             addresses,
@@ -424,10 +470,14 @@ mod tests {
         // version, key, count, two addresses, offer, checksum
         assert_eq!(
             bytes.len(),
-            1 + KEY_LEN + 1 + 25 + 15 + OFFER_LEN + CHECKSUM_LEN
+            1 + KEY_LEN + 1 + 22 + 15 + OFFER_LEN + CHECKSUM_LEN
         );
         assert_eq!(PairingPayload::from_bytes(&bytes).unwrap(), p);
-        assert_eq!(PairingPayload::decode(&p.url().unwrap()).unwrap(), p);
+        let hl = Profile::builder().url_scheme("hltest").build().unwrap();
+        assert_eq!(
+            PairingPayload::decode(&hl, &p.url(&hl).unwrap()).unwrap(),
+            p
+        );
     }
 
     #[test]

@@ -8,3 +8,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+bs58 = "0.5"
+blake2 = "0.10"
+bip39 = { version = "3", default-features = false }

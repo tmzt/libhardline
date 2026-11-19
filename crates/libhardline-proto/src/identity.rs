@@ -1,25 +1,21 @@
-//! A daemon's identity, from its link static public key
-//! (docs/design/20261028_01_MULTIPLE_REMOTES_PLAN.md, decisions 1-2 and
-//! the 13:03 EDT amendment's item 7).
+//! A server's identity, from its link static public key.
 //!
 //! * [`fingerprint`] is BLAKE2s-256 over the 32-byte key, nothing else.
 //! * The remote's **id** ([`remote_id`]) is its first 8 bytes as 16
-//!   lower-case hex digits, `320b5ea99e653bc2`; the phone names a remote's
+//!   lower-case hex digits, `320b5ea99e653bc2`; an app may name a remote's
 //!   directory and key-store entry with it.
 //! * The **fingerprint** label ([`fingerprint_text`]) is the id's first 8
-//!   hex digits in two groups of four, `320b 5ea9`. Since the 14:37 EDT
-//!   amendment it is only a label that tells remotes apart (32 bits can be
-//!   matched by a targeted attacker); a daemon's identity is compared by
-//!   its fingerprint words.
-//! * The **fingerprint words** ([`fingerprint_words`](super::fingerprint_words))
-//!   are the same hash's first 66 bits as six BIP-39 words (the 14:37 EDT
-//!   amendment's item 3); see the `words` module.
+//!   hex digits in two groups of four, `320b 5ea9`. It is only a label
+//!   that tells remotes apart (32 bits can be matched by a targeted
+//!   attacker); a server's identity is compared by its fingerprint words.
+//! * The **fingerprint words** ([`fingerprint_words`](crate::fingerprint_words))
+//!   are the same hash's first 66 bits as six BIP-39 words.
 //!
 //! None of these is a secret: each is computed from a public key.
 
 use blake2::{Blake2s256, Digest};
 
-use super::KEY_LEN;
+use crate::KEY_LEN;
 
 /// The number of bytes of [`fingerprint`] in a remote's id.
 pub const REMOTE_ID_LEN: usize = 8;
@@ -37,7 +33,7 @@ pub fn remote_id(key: &[u8; KEY_LEN]) -> String {
 
 /// The fingerprint label: the id's first 8 hex digits in two groups of
 /// four, `3f9a 12c4`. A label for telling remotes apart, not for checking a
-/// daemon's identity: that is [`fingerprint_words`](super::fingerprint_words).
+/// server's identity: that is [`fingerprint_words`](crate::fingerprint_words).
 pub fn fingerprint_text(key: &[u8; KEY_LEN]) -> String {
     let digits = hex(&fingerprint(key)[..4]);
     format!("{} {}", &digits[..4], &digits[4..])

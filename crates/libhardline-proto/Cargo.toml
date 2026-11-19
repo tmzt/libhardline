@@ -1,0 +1,10 @@
+[package]
+name = "libhardline-proto"
+version = "0.1.0"
+description = "libhardline's wire format: frames, pairing strings, device codes, words, Profile"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

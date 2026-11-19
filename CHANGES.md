@@ -66,3 +66,34 @@ step 3 (decision 5). Two small departures needed to make the step work:
    more), and the test decodes and re-encodes plaintext frames (flag byte
    and chunk) built from them. The encrypted framing is checked by
    step 4's in-memory connection tests.
+
+## 2026-11-19 17:27 EST — Step 5: libhardline-vpn and libhardline-jsonrpc details the plan leaves open
+
+Plan: flankr's `docs/design/20261119_02_LIBHARDLINE_EXTRACTION_PLAN.md`,
+step 5, decisions 7 and 8. Small departures needed to keep today's
+behaviour without I/O in the crates:
+
+- `VpnAction` has a fourth variant, `ReadFile(PathBuf)`, answered with
+  `Task::handle_file`: Bitmot's address is the host the relay announces
+  in its log, which flankr reads today.
+- `CommandSpec` has `timeout: Option<Duration>` beside `program`, `args`
+  and `env`, so the driver keeps Tailscale's 10 s limit per command.
+- `ServiceSpec` also has `keep_alive`, as flankr-daemon's has; Bitmot
+  sets it.
+- A provider operation is a `Task<T>`: `action()`, then
+  `handle_output(status, stdout, stderr)`, `handle_failure` (could not
+  start, or timed out), `handle_service` or `handle_file`, until
+  `into_result()`. `Vpn::running` takes the link's port, since Bitmot's
+  service specification carries it.
+- Finding the `tailscale` CLI (`tailscale::candidates`) and the home
+  directory are the driver's: the builder takes `tailscale(program)` and
+  `home(dir)`, and Bitmot's executable is `<home>/.local/bin/bitmot`
+  unless `program` is set.
+- An edge forward is read with an optional `label` member. A TCP forward
+  covering the public port with no label counts as this tunnel's, as
+  flankr's hand-declared forward has none; only another non-empty label
+  is refused.
+- `VpnChoice::choose` takes the flag's and the configuration's names for
+  its errors; `VpnChoice::open` is replaced by the builder.
+- `libhardline-jsonrpc`'s `codes` keeps only JSON-RPC's reserved codes;
+  flankr's own stay in flankr.

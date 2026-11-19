@@ -1,0 +1,10 @@
+[package]
+name = "libhardline-vpn"
+version = "0.1.0"
+description = "libhardline's VPN providers as command-emitting state machines"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

@@ -334,3 +334,34 @@ flankr's names:
 Not in this step: the accept loop over a `TcpListener` with a `Server`
 (`listen`, `pair_events`), which needs libhardline-server's `Server`; the
 functions here take a plain `authorize` closure.
+
+## 2026-11-19 18:14 EST — libhardline-tokio's listener, and where the examples live
+
+Plan: flankr's `docs/design/20261119_02_LIBHARDLINE_EXTRACTION_PLAN.md`,
+step 6 (decision 8's server sketch). Small departures needed to fit the
+sketch to the merged `Server` and `Offer`:
+
+1. **`listen(Arc<Server>, addr)`, not `listen(&server, addr)`.** The
+   listener accepts in a task of its own and handshakes each connection
+   in another (within `HANDSHAKE_TIMEOUT`, 10 s, as flankr's daemon), so
+   it shares the server rather than borrowing it. Accepted sockets get
+   `SO_KEEPALIVE` through `socket2`, as flankr's daemon does; tokio
+   already depends on it.
+2. **`Listener::pair(offer) -> PairingRun`, not `pair_events(&offer)`.**
+   The listener holds the offer (from `Server::offer_pairing`), since
+   pairing connections arrive on it: `PairingRun::next_event()` gives
+   the offer's `OfferEvent`s, and `PairingRun::accept(name, roles,
+   replace)` and `deny()` are `Offer::accept` and `Offer::deny`, whose
+   results the listener sends to the held connection. A tokio timer
+   drives `handle_timeout` from `poll_timeout`. One run is open at a
+   time: `pair` closes the one before, and dropping a `PairingRun`
+   closes its offer. With no run open, a pairing request is dropped
+   with no reply, as today.
+3. **`Listener::accept()` gives `(LinkStream<TcpStream>, AuthEntry,
+   Option<Vec<u8>>)`**, the entry `Server::authorize` found; an
+   unauthorized key gets no reply and is never returned.
+4. **The examples are the facade's**, `crates/libhardline/examples/`,
+   with the features `server`, `tokio` and `files` (and `jsonrpc` for
+   their JSON-RPC request). Their shared code is
+   `examples/common/mod.rs`, which `crates/libhardline/tests/examples.rs`
+   includes with `#[path]` to run the same flow in one process.

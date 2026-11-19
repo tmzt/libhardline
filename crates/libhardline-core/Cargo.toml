@@ -13,3 +13,5 @@ publish = false
 curve25519-dalek = "4.1.3"
 getrandom = "0.2"
 zeroize = "1.8"
+# Pairing strings, remote ids and fingerprints.
+libhardline-proto = { path = "../libhardline-proto" }

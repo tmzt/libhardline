@@ -10,3 +10,12 @@ First release, extracted from flankr (no earlier version).
 - Added: the `wire!` macro, `Reader`, `Writer`, `WireError`, `Version`, `LAYOUTS` and `wire::markdown`.
 - Added: `Frame` (the flag byte for protocols 0 to 14), `FrameError` and the link constants.
 - Added: `PairingPayload`, `DeviceCode`, `PairRequest`, `PairAck`, `PairRefusal`, `PairResult`, their errors, `pairing_words`, `fingerprint`, `fingerprint_words`, `remote_id`.
+
+## libhardline-core 0.1.0 — 2026-11-19 (the commit tagged `libhardline-core-v0.1.0`)
+
+First release, extracted from flankr (no earlier version).
+
+- Added: the vault traits `NoiseKey`, `KeyVault`, `BlobStore`, `with_key`, `VaultError`, `NoiseSecret`, `MemoryVault`.
+- Added: the sans-IO `Connection` with `Output` and `Event`, `Incoming`, `Mode`, `PairRequest`, `PairSession`, `PairEvent`, `generate_offer`.
+- Added: `Client` and `ClientBuilder`, `StaticKey`, `StaticKeypair`, `VaultStaticKey`, `Backoff`, `LinkError`, `CloseReason`.
+- Added: the remotes list (`RemoteId`, `ServerRecord`, `Remotes`, `RemoteInfo`, `RemotesStore`), `read_pairing` and `PastedLink`, `scan::read` and `Pairing`.

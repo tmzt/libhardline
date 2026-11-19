@@ -97,3 +97,22 @@ behaviour without I/O in the crates:
   its errors; `VpnChoice::open` is replaced by the builder.
 - `libhardline-jsonrpc`'s `codes` keeps only JSON-RPC's reserved codes;
   flankr's own stay in flankr.
+
+## 2026-11-19 17:32 EST — Step 6: libhardline-tokio's VPN driver and ThisMachine
+
+Plan: `20261119_02_LIBHARDLINE_EXTRACTION_PLAN`, decision 2
+(libhardline-tokio's row) and step 6.
+
+- `libhardline_tokio::vpn::drive(task, &dyn ServiceDriver)` carries out
+  a VPN task's actions. User services are the app's: `ServiceDriver` has
+  `ensure` and `status`, each `fn(&ServiceSpec) -> Result<ServiceState,
+  String>`, called synchronously; `NoServices` answers `Unsupported`
+  for apps with no backend.
+- `ReadFile` reads the file lossily as UTF-8, as libhardline-vpn's task
+  documents, where flankr's Bitmot provider used `read_to_string` and
+  read a log that was not valid UTF-8 as nothing. Only the announced-host
+  line is read from it, so a stray invalid byte elsewhere in the log no
+  longer hides the host.
+- Bitmot's commands now go through `tokio::process` with
+  `kill_on_drop`, as Tailscale's did; flankr ran them with
+  `std::process`, blocking. Their spec has no timeout, as before.

@@ -55,3 +55,9 @@ First release, extracted from flankr (no earlier version).
 First release, extracted from flankr (no earlier version).
 
 - Added: `FileVault` and `FileBlobStore`, in the file layout flankr's companion used.
+
+## libhardline 0.1.0 — 2026-11-19 (the commit tagged `libhardline-v0.1.0`)
+
+First release, extracted from flankr (no earlier version).
+
+- Added: the facade, re-exporting libhardline-core, with features `server`, `vpn-tailscale`, `vpn-bitmot`, `jsonrpc`, `files`, `tokio` and `async-compat`; the `pair_server` and `pair_client` examples.

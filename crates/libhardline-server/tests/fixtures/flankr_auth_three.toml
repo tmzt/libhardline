@@ -1,0 +1,21 @@
+# Paired flankr clients (`flankr pair`). Delete an entry to revoke it.
+
+[[client]]
+name = "s23"
+key = "x25519:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+paired = "2026-10-22T11:30:00-04:00"
+protocols = ["companion"]
+agents = ["claude", "codex"]
+approve = false
+
+[[client]]
+name = "t3"
+key = "x25519:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+paired = "2026-10-23T09:05:41-04:00"
+protocols = ["harness"]
+
+[[client]]
+name = "mini-laptop"
+key = "x25519:AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM="
+paired = "2026-11-02T23:53:07-05:00"
+protocols = ["companion", "harness"]

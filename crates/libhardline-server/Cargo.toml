@@ -1,0 +1,10 @@
+[package]
+name = "libhardline-server"
+version = "0.1.0"
+description = "libhardline's pairing server: key file, authorized keys, address choice, pairing offers"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

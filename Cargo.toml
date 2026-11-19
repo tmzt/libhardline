@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/libhardline-proto",
     "crates/libhardline-core",
+    "crates/libhardline-server",
 ]
 
 [workspace.package]

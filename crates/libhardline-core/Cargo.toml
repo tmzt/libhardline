@@ -15,3 +15,8 @@ getrandom = "0.2"
 zeroize = "1.8"
 # Pairing strings, remote ids and fingerprints.
 libhardline-proto = { path = "../libhardline-proto" }
+# The remotes list: base64 keys in TOML, as flankr's companion wrote it.
+base64 = "0.22"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

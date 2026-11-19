@@ -242,9 +242,13 @@ version = "0.1.0"
 name = "libhardline-core"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "curve25519-dalek",
  "getrandom 0.2.17",
  "libhardline-proto",
+ "log",
+ "serde",
+ "toml",
  "zeroize",
 ]
 

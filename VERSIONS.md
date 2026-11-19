@@ -43,3 +43,9 @@ First release, extracted from flankr (no earlier version).
 First release, extracted from flankr (no earlier version).
 
 - Added: `LinkStream`, `LinkReader`, `LinkWriter`, `reconnect`, `accept`, `accept_incoming`, `accept_pair`, `request_pairing`, `request_pairing_over`, `connect`, `check`, `revoke`, `tcp_connect`, `listen`, `Listener`, `PairingRun`, `ThisMachine` and the VPN driver `vpn::drive`.
+
+## libhardline-async 0.1.0 — 2026-11-19 (the commit tagged `libhardline-async-v0.1.0`)
+
+First release, extracted from flankr (no earlier version).
+
+- Added: `LinkStream`, `reconnect`, `connect`, `accept`, `accept_incoming`, `accept_pair` and `request_pairing` over futures-io.

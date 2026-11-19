@@ -1,0 +1,10 @@
+[package]
+name = "libhardline-jsonrpc"
+version = "0.1.0"
+description = "JSON-RPC 2.0 types for a libhardline protocol number"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

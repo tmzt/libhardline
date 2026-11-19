@@ -284,3 +284,53 @@ or clock of its own:
    was written; only then is `OfferEvent::Request` emitted, as today the
    request is announced after the ack is sent. A failed write ends the
    session, which reads as a cancel with no announcement, as today.
+
+## 2026-11-19 18:03 EST — libhardline-tokio: the link adapter's shapes
+
+Plan: flankr's `docs/design/20261119_02_LIBHARDLINE_EXTRACTION_PLAN.md`,
+step 6 (decisions 2, 7 and 8), the tokio half. Small departures needed to
+make the adapter work, and where it follows libhardline-async instead of
+flankr's names:
+
+1. **The shapes are libhardline-async's.** `LinkStream::{peer, send,
+   send_message, recv, recv_message, close}`, `Accepted { stream, peer,
+   first_message }`, `PairIncoming { request: Result<PairRequested, _> }`
+   with `respond(ack) -> Option<PairHeld>`, and `PairAnswer::{Accepted(
+   PairPending), Refused(PairRefusal)}`. flankr's names (`peer_key`,
+   `shutdown`, `PairResponse { ack, stream }`, `send_pair_result`,
+   `recv_pair_result`) are for its wrappers to keep. Beyond the async
+   crate, tokio's `LinkStream::into_split` gives `LinkReader<ReadHalf<T>>`
+   and `LinkWriter<WriteHalf<T>>`, as flankr's does; closing the writer
+   closes only the sending direction.
+2. **Two `request_pairing`s.** The one over a transport already open is
+   `request_pairing_over(io, profile, server_key, &PairRequest)`; the
+   `Client` one, which dials the link's addresses, is `request_pairing`,
+   as decision 8 writes it.
+3. **`DialError { reason, opened }`.** `connect` and `request_pairing`
+   return it instead of a `LinkError`: `reason` is the core's
+   `CloseReason` (`Unreachable { last }` when every address failed), and
+   `opened` says whether any address took a TCP connection, which flankr's
+   companion uses today to choose the device-code fallback over
+   "unreachable".
+4. **One time per address.** `Client::connect_timeout()` bounds each
+   address's TCP connect and handshake together (for a pairing request,
+   up to the ack); flankr's companion had a 10 s connect inside a 10 s
+   handshake bound, which is the same in effect. `tcp_connect(addr,
+   timeout)` takes the time.
+5. **`check` and `revoke` take the app's exchange.** flankr's are
+   JSON-RPC (`hello`'s answer, `link.unpair`), which is flankr's: `check`
+   takes `answered: FnMut(u16, &[u8]) -> Option<bool>` for the answer to
+   the first message, `revoke` takes `exchange: AsyncFnOnce(&mut
+   LinkStream<TcpStream>) -> bool` run within a time, and `wait_for(stream,
+   wait, answer)` is the reader both use.
+6. **`recv` is cancel-safe.** Bytes read go to the connection before the
+   next await, and a message is taken only when returned. `recv_message`
+   refuses another protocol once the message is whole, not at its first
+   frame; the caller sees the same `BadFrame` and a closed link.
+7. **A server with another key is `Closed`, not `Noise`.** It cannot read
+   the client's first message and drops the connection unanswered, as
+   flankr's server does; the docs say so.
+
+Not in this step: the accept loop over a `TcpListener` with a `Server`
+(`listen`, `pair_events`), which needs libhardline-server's `Server`; the
+functions here take a plain `authorize` closure.

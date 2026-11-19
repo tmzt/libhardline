@@ -365,3 +365,16 @@ sketch to the merged `Server` and `Offer`:
    their JSON-RPC request). Their shared code is
    `examples/common/mod.rs`, which `crates/libhardline/tests/examples.rs`
    includes with `#[path]` to run the same flow in one process.
+
+## 2026-11-19 18:48 EST — The testing feature's 0.1.1 releases withdrawn
+
+Plan: flankr's `docs/design/20261119_02_LIBHARDLINE_EXTRACTION_PLAN.md`,
+step 7. Three commits (08343ec, 2e12aa9, 7fb3855) added an off-by-default
+`testing` feature to libhardline-core, libhardline-tokio and the facade,
+exposing raw-send hooks so seven of flankr's link tests could forge frames,
+and released them as 0.1.1 with tags. The owner did not want that feature in
+the library ("those feel like a special-cased fuzzer, not a feature we want
+in the library") and, as a special authorization of Critical Rule 3.3 and
+5.1, had `main` reset to 22d3635 and the three `-v0.1.1` tags deleted
+locally and on the remote. Every crate is at 0.1.0 again; nothing outside an
+uncommitted flankr worktree had used the feature.

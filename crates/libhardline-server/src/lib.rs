@@ -3,18 +3,18 @@
 //! - [`keyfile`]: the server's static key in a 0600 file, as a
 //!   [`libhardline_core::NoiseSecret`].
 //! - [`auth`]: the authorized-keys file of paired clients and their roles.
-//! - [`link`]: which addresses a pairing offer carries
+//! - [`addresses`]: which addresses a pairing offer carries
 //!   ([`AddressPolicy`]), and the listen-address helpers.
 //! - [`machine`]: what address discovery asks of this machine
 //!   ([`Machine`]), with [`FakeMachine`] for tests.
 
+pub mod addresses;
 pub mod auth;
 pub mod keyfile;
-pub mod link;
 pub mod machine;
 
+pub use addresses::{AddressPolicy, OnlyThisMachine, VpnOffer};
 pub use auth::{AddError, AuthEntry, AuthFile};
-pub use link::{AddressPolicy, OnlyThisMachine, VpnOffer};
 pub use machine::{FakeMachine, Machine};
 
 /// The length of an X25519 key, in bytes.

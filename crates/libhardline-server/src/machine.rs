@@ -1,5 +1,5 @@
 //! What a pairing offer with no VPN asks of this machine: its network name
-//! and its interface addresses ([`crate::link::AddressPolicy::Discover`]).
+//! and its interface addresses ([`crate::addresses::AddressPolicy::Discover`]).
 //! Behind a trait, so tests do not depend on the machine they run on, and
 //! so this crate does no I/O: the machine this runs on is an adapter's
 //! (`ThisMachine` in libhardline-tokio).

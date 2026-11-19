@@ -1,238 +1,56 @@
-//! The daemon's pair mode: one `flankr pair` run's offer, its expiry and
-//! the one request it holds (docs/design/20261028_01_MULTIPLE_REMOTES_PLAN.md,
-//! the amendments of 14:37, 14:40, 14:42 and 14:44 EDT).
+//! Pairing offers: one pairing run's offer, its expiry and the one request
+//! it holds, as a state machine that does no I/O and reads the caller's
+//! clock.
 //!
-//! * `link.pair_begin` makes a fresh offer for the run and puts the daemon
-//!   in pair mode, scoped to the daemon-socket connection that asked: when
-//!   that connection closes, pair mode ends. A later `link.pair_begin`
-//!   replaces the run.
-//! * The offer lasts `timeout_secs` (60 by default, 1 to 300). When it
-//!   expires the run ends: a held request is dropped (the phone is told
-//!   `Expired`) and `link.pair_ended` `{"reason": "expired"}` goes to the
-//!   run's connection; until that connection closes, a request with the
-//!   offer is refused `Expired`.
-//! * A pairing request (Noise NK) is held only with the run's current,
-//!   unexpired offer, and only while nothing else is held: that is the
-//!   run's one attempt. The run's connection gets `link.pair_request` with
-//!   the device's name and the six pairing words; the phone shows the same
-//!   words. Other requests are refused at once and do not count: a wrong
-//!   offer, an expired one, a malformed request, or any request once one
-//!   is held (`Busy`). With no run in pair mode, a request gets no reply.
-//! * `link.pair_code` holds a pasted device code instead (the fallback),
-//!   with the same words from the code's key and the run's offer.
-//! * When the name a held request would be added as (`link.pair_begin`'s
-//!   `name`, else the device's) is already in `auth.toml`, its
-//!   `link.pair_request` (or `link.pair_code` result) carries
-//!   `already_paired`, so `flankr pair` can ask whether to replace it
-//!   (plan 20261022_02, the 2026-11-03 11:40 EST amendment).
-//! * `link.pair_answer` answers the held request: on `yes` the key is
-//!   added to `auth.toml` and the phone told `Added`; otherwise nothing is
-//!   added and the phone is told `Refused`. Either way the run is over.
-//!   The phone closing its connection before the answer (its Cancel, or a
-//!   dropped connection) ends the run with `link.pair_ended`
-//!   `{"reason": "cancelled"}`.
+//! * [`Server::offer_pairing`](crate::Server::offer_pairing) makes an
+//!   [`Offer`]: a fresh random offer lasting 1 to 300 seconds
+//!   ([`timeout_secs`]), whose pairing link is [`Offer::url`].
+//! * Each pairing request ([`libhardline_core::PairSession`]) is fed to the
+//!   offer with [`Offer::handle_session_event`], under a session number the
+//!   caller chooses. A request is held only with this offer, unexpired, and
+//!   only while nothing else is held: that is the run's one attempt. Once
+//!   the caller has written its ack ([`Offer::ack_written`]) the offer
+//!   emits [`OfferEvent::Request`] with the device's name and the six
+//!   pairing words, which the device shows too. Other requests are
+//!   refused at once and do not count: a wrong offer, an expired one, a
+//!   malformed request, or any request once one is held (`Busy`).
+//! * [`Offer::hold_code`] holds a pasted device code instead (the
+//!   fallback), with the same words from the code's key and the offer.
+//! * [`Offer::accept`] answers the held request yes: the key is added to
+//!   the authorized-keys file with the roles given and the device told
+//!   `Added`. [`Offer::deny`] adds nothing and tells it `Refused`. Either
+//!   way the run is over, and later requests with the offer are `Busy`.
+//! * When the offer expires ([`Offer::handle_timeout`]) the run ends: a
+//!   held request is told `Expired`, [`OfferEnd::Expired`] is emitted, and
+//!   later requests with the offer are refused `Expired`.
+//! * The device closing its session before the answer (its cancel, or a
+//!   dropped connection) ends the run with [`OfferEnd::Cancelled`].
+//! * [`Offer::close`] ends the offer for good (a new offer replaces it, or
+//!   whoever asked for it went away): a held request is told `Refused`,
+//!   and later requests get no reply, as with no offer at all.
 //!
-//! The JSON-RPC shapes of these messages are defined here, beside
-//! `libflankr_proto::common`'s `link.pair_begin` ones, until they move into
-//! it.
+//! What the offer tells a held device ([`OfferOutput::Result`]) the caller
+//! passes to that session's
+//! [`PairSession::result`](libhardline_core::PairSession::result).
 
-use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::fmt;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use libflankr_proto::link::{
-    KEY_LEN, LinkStream, OFFER_LEN, PAIR_TIMEOUT_DEFAULT_SECS, PAIR_TIMEOUT_MAX_SECS, PairAck,
-    PairIncoming, PairRefusal, PairRequest, PairResult, pairing_words_text, send_pair_result,
+use libhardline_core::PairEvent;
+use libhardline_core::proto::{
+    DeviceCode, KEY_LEN, OFFER_LEN, PairAck, PairRefusal, PairResult, PairingPayload,
+    PairingStringError, Profile, WORD_COUNT, pairing_words,
 };
-use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{mpsc, oneshot};
-use tokio::time::Instant;
+pub use libhardline_core::{PAIR_TIMEOUT_DEFAULT_SECS, PAIR_TIMEOUT_MAX_SECS};
 
-use super::Link;
+use crate::addresses::valid_name;
+use crate::auth::{self, AddError, AuthEntry};
 
-/// Method names of the pair-mode messages on the daemon socket.
-pub mod methods {
-    /// Local only: hold a pasted device code as the run's request.
-    pub const LINK_PAIR_CODE: &str = "link.pair_code";
-    /// Local only: the owner's answer to the held request.
-    pub const LINK_PAIR_ANSWER: &str = "link.pair_answer";
-    /// Notification to the run's connection: a request is held.
-    pub const LINK_PAIR_REQUEST: &str = "link.pair_request";
-    /// Notification to the run's connection: the run ended without an
-    /// answer.
-    pub const LINK_PAIR_ENDED: &str = "link.pair_ended";
-}
-
-/// How long the daemon waits to tell the phone its result.
-const TELL_PHONE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// `link.pair_begin`'s params. `{}` is the default timeout.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct PairBeginParams {
-    /// How long the offer lasts, 1 to 300 seconds; 60 by default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_secs: Option<u16>,
-    /// The name the run will pair as (`flankr pair --name`), so that a
-    /// held request can say whether it is already paired.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-}
-
-/// What `link.pair_begin` adds to `libflankr_proto`'s
-/// `LinkPairBeginResult` (flattened beside it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairBeginExtra {
-    /// The seconds the run's offer lasts.
-    pub expires_in_secs: u16,
-}
-
-/// A held request, as `link.pair_request` and `link.pair_code` report it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairRequestInfo {
-    /// The device's name, from its request or its code.
-    pub name: String,
-    /// The six pairing words, space-separated.
-    pub words: String,
-    /// `link` for a pairing request, `code` for a pasted device code.
-    pub via: String,
-    /// The seconds left on the offer.
-    pub expires_in_secs: u16,
-    /// The entry already in `auth.toml` under the name this request would
-    /// be added as, if any: `flankr pair` then asks whether to replace it
-    /// (plan 20261022_02, the 2026-11-03 11:40 EST amendment).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub already_paired: Option<AlreadyPaired>,
-}
-
-/// An entry of `auth.toml` that a held request's name would replace.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AlreadyPaired {
-    /// Its name.
-    pub name: String,
-    /// When it was paired, RFC 3339; may be empty.
-    #[serde(default)]
-    pub paired: String,
-}
-
-impl AlreadyPaired {
-    /// The day it was paired, `YYYY-MM-DD`, or `None` when unknown.
-    pub fn paired_on(&self) -> Option<&str> {
-        let day = self.paired.trim().split('T').next().unwrap_or("").trim();
-        (!day.is_empty()).then_some(day)
-    }
-}
-
-/// `link.pair_code`'s params.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairCodeParams {
-    /// The device code, `flankrkey1…`.
-    pub code: String,
-}
-
-/// `link.pair_answer`'s params.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct PairAnswerParams {
-    /// The owner typed `yes`.
-    pub yes: bool,
-    /// Pair as this name instead of the device's own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// `companion`, `harness`; `companion` by default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocols: Option<Vec<String>>,
-    /// Replace an entry of the same name.
-    #[serde(default)]
-    pub replace: bool,
-}
-
-/// `link.pair_answer`'s result.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairAnswerResult {
-    /// The key is in `auth.toml`.
-    pub added: bool,
-    /// The name it was added as.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// What it may say `hello` with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocols: Option<Vec<String>>,
-}
-
-/// `link.pair_ended`'s params.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairEnded {
-    /// `expired`, `cancelled` (the phone closed) or `replaced` (another
-    /// `link.pair_begin`).
-    pub reason: String,
-}
-
-/// What the run's connection is told.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PairEvent {
-    Request(PairRequestInfo),
-    Ended(PairEnded),
-}
-
-/// What the phone's task is asked to send: the result, and a sender for
-/// when it has been sent.
-type TellPhone = oneshot::Sender<(PairResult, oneshot::Sender<()>)>;
-
-/// The request a run holds.
-struct Held {
-    key: [u8; KEY_LEN],
-    name: String,
-    /// The phone's open session; `None` for a pasted device code.
-    phone: Option<TellPhone>,
-}
-
-enum RunState {
-    /// No request yet.
-    Waiting,
-    /// The run's one attempt.
-    Held(Held),
-    /// Answered, expired or cancelled: the run is over.
-    Finished,
-}
-
-/// A `flankr pair` run in pair mode.
-pub(super) struct PairRun {
-    id: u64,
-    /// The daemon-socket connection that began it.
-    owner: u64,
-    offer: [u8; OFFER_LEN],
-    /// The name the run will pair as, from `link.pair_begin`.
-    name: Option<String>,
-    expires: Instant,
-    state: RunState,
-    events: mpsc::UnboundedSender<PairEvent>,
-    timer: tokio::task::AbortHandle,
-}
-
-impl Drop for PairRun {
-    fn drop(&mut self) {
-        self.timer.abort();
-    }
-}
-
-impl PairRun {
-    /// Ends the run, telling a held phone `result`.
-    fn finish(&mut self, result: PairResult) {
-        if let RunState::Held(Held {
-            phone: Some(tell), ..
-        }) = std::mem::replace(&mut self.state, RunState::Finished)
-        {
-            let (done, _) = oneshot::channel();
-            let _ = tell.send((result, done));
-        }
-    }
-
-    fn expires_in_secs(&self, now: Instant) -> u16 {
-        let left = self.expires.saturating_duration_since(now).as_millis();
-        u16::try_from(left.div_ceil(1000)).unwrap_or(u16::MAX)
-    }
-}
-
-/// The timeout `link.pair_begin` was given, checked.
+/// The timeout a caller was given for an offer, in seconds, checked:
+/// [`PAIR_TIMEOUT_DEFAULT_SECS`] when none was given, else 1 to
+/// [`PAIR_TIMEOUT_MAX_SECS`].
 pub fn timeout_secs(given: Option<u16>) -> Result<u16, String> {
     match given {
         None => Ok(PAIR_TIMEOUT_DEFAULT_SECS),
@@ -243,340 +61,492 @@ pub fn timeout_secs(given: Option<u16>) -> Result<u16, String> {
     }
 }
 
-/// What the listener does with a request.
-enum Decision {
-    /// No run: no reply.
-    Drop,
-    Refuse(PairRefusal),
-    Hold {
-        /// The name the request would be added as.
-        pairs_as: String,
-        run: u64,
-        info: PairRequestInfo,
-        told: oneshot::Receiver<(PairResult, oneshot::Sender<()>)>,
+/// How a run ended without an answer, as [`OfferEvent::Ended`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferEnd {
+    /// The offer expired.
+    Expired,
+    /// The device closed its held session before the answer.
+    Cancelled,
+    /// [`Offer::close`] ended it.
+    Closed,
+}
+
+/// What happened to an [`Offer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfferEvent {
+    /// A pairing request is held: show the words and ask the owner, then
+    /// [`Offer::accept`] or [`Offer::deny`].
+    Request {
+        /// The six pairing words, as the device shows them.
+        words: [&'static str; WORD_COUNT],
+        /// The device's name, from its request.
+        device: String,
+        /// The device's new static key.
+        key: [u8; KEY_LEN],
+        /// The seconds left on the offer when it was held.
         expires_in_secs: u16,
+    },
+    /// The run ended without an answer.
+    Ended(OfferEnd),
+}
+
+/// What an [`Offer`] asks of its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfferOutput {
+    /// Something happened.
+    Event(OfferEvent),
+    /// Send `result` on the held session numbered `session`, with
+    /// [`PairSession::result`](libhardline_core::PairSession::result).
+    Result {
+        /// The session number given to [`Offer::handle_session_event`].
+        session: u64,
+        /// What to tell the device.
+        result: PairResult,
     },
 }
 
-impl Link {
-    /// Starts a run for the connection `owner`, replacing any other, with
-    /// a fresh `offer` lasting `secs`, pairing as `name` when given.
-    /// Returns the receiver of the run's events; it ends when the run
-    /// does.
-    pub(super) fn start_run(
-        self: &Arc<Self>,
-        owner: u64,
-        offer: [u8; OFFER_LEN],
-        secs: u16,
-        name: Option<String>,
-    ) -> mpsc::UnboundedReceiver<PairEvent> {
-        let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
-        let (events, rx) = mpsc::unbounded_channel();
-        let id = self
-            .next_conn
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let expires = Instant::now() + Duration::from_secs(u64::from(secs));
-        let weak: Weak<Link> = Arc::downgrade(self);
-        let timer = tokio::spawn(async move {
-            tokio::time::sleep_until(expires).await;
-            if let Some(link) = weak.upgrade() {
-                link.expire(id);
-            }
-        })
-        .abort_handle();
-        let run = PairRun {
-            id,
-            owner,
-            offer,
-            name,
-            expires,
-            state: RunState::Waiting,
-            events,
-            timer,
-        };
-        let old = self.pair_run.lock().unwrap().replace(run);
-        if let Some(mut old) = old {
-            let was_over = matches!(old.state, RunState::Finished);
-            old.finish(PairResult::Refused);
-            if !was_over {
-                let _ = old.events.send(PairEvent::Ended(PairEnded {
-                    reason: "replaced".to_string(),
-                }));
-            }
+/// A held device code, as [`Offer::hold_code`] returns it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    /// The six pairing words.
+    pub words: [&'static str; WORD_COUNT],
+    /// The device's name.
+    pub device: String,
+    /// The device's static key.
+    pub key: [u8; KEY_LEN],
+    /// The seconds left on the offer.
+    pub expires_in_secs: u16,
+}
+
+/// Why [`Offer::hold_code`] did not hold a code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoldError {
+    /// The offer was closed.
+    Closed,
+    /// The run is over: answered, expired or cancelled.
+    Ended,
+    /// A request is already held.
+    Busy,
+    /// The code did not read, or was made for another server.
+    Code(PairingStringError),
+}
+
+impl fmt::Display for HoldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HoldError::Closed => f.write_str("the pairing offer was closed"),
+            HoldError::Ended => f.write_str("this pairing has ended"),
+            HoldError::Busy => f.write_str("a pairing request is already waiting for an answer"),
+            HoldError::Code(e) => write!(f, "that is not a valid device code: {e}"),
         }
-        log::info!("Pair mode for {secs} s");
-        rx
+    }
+}
+
+impl std::error::Error for HoldError {}
+
+/// Why [`Offer::accept`] or [`Offer::deny`] failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerError {
+    /// No request is held.
+    NotHeld,
+    /// The offer expired: the held device was told so, and the run is
+    /// over.
+    Expired,
+    /// The name to add the key as is not 1 to 64 ASCII letters, digits,
+    /// `.`, `_` or `-`. The device was told `Refused`; the run is over.
+    BadName(String),
+    /// The authorized-keys file refused the key. The device was told
+    /// `Refused`; the run is over.
+    Add(AddError),
+}
+
+impl fmt::Display for AnswerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AnswerError::NotHeld => f.write_str("no pairing request is waiting for an answer"),
+            AnswerError::Expired => f.write_str("the pairing offer expired"),
+            AnswerError::BadName(name) => write!(
+                f,
+                "'{name}' is not a valid name: use 1 to 64 letters, digits, '.', '_' or '-'"
+            ),
+            AnswerError::Add(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for AnswerError {}
+
+/// What [`Offer::accept`] added.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Accepted {
+    /// The entry added to the authorized-keys file.
+    pub entry: AuthEntry,
+    /// The entry of the same name it replaced, if any: close its
+    /// connections when its key differs.
+    pub replaced: Option<AuthEntry>,
+}
+
+struct HeldRequest {
+    key: [u8; KEY_LEN],
+    device: String,
+    /// The held session's number; `None` for a pasted device code.
+    session: Option<u64>,
+    /// The request's announcement, kept until its accepted ack is written
+    /// ([`Offer::ack_written`]).
+    unannounced: Option<Box<OfferEvent>>,
+}
+
+enum RunState {
+    /// No request yet.
+    Waiting,
+    /// The run's one attempt.
+    Held(HeldRequest),
+    /// Answered, expired or cancelled: the run is over.
+    Finished,
+}
+
+/// One pairing run's offer; see the [module](self). Made by
+/// [`Server::offer_pairing`](crate::Server::offer_pairing).
+pub struct Offer {
+    profile: Profile,
+    payload: PairingPayload,
+    offer: [u8; OFFER_LEN],
+    expires: Instant,
+    state: RunState,
+    closed: bool,
+    auth_path: PathBuf,
+    auth_header: String,
+    out: VecDeque<OfferOutput>,
+}
+
+impl fmt::Debug for Offer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Offer")
+            .field("payload", &self.payload)
+            .field("expires", &self.expires)
+            .field("closed", &self.closed)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What [`Offer::new`] is made from.
+pub(crate) struct OfferParts {
+    pub profile: Profile,
+    pub server_key: [u8; KEY_LEN],
+    pub offer: [u8; OFFER_LEN],
+    pub addresses: Vec<String>,
+    pub auth_path: PathBuf,
+    pub auth_header: String,
+}
+
+impl Offer {
+    /// A run lasting `timeout` from `now`.
+    pub(crate) fn new(parts: OfferParts, timeout: Duration, now: Instant) -> Offer {
+        Offer {
+            profile: parts.profile,
+            payload: PairingPayload {
+                server_key: parts.server_key,
+                addresses: parts.addresses,
+                offer: Some(parts.offer),
+            },
+            offer: parts.offer,
+            expires: now + timeout,
+            state: RunState::Waiting,
+            closed: false,
+            auth_path: parts.auth_path,
+            auth_header: parts.auth_header,
+            out: VecDeque::new(),
+        }
     }
 
-    /// The run's offer has expired.
-    fn expire(&self, id: u64) {
-        let mut guard = self.pair_run.lock().unwrap();
-        let Some(run) = guard.as_mut().filter(|r| r.id == id) else {
-            return;
-        };
-        if matches!(run.state, RunState::Finished) {
+    /// The offer's random bytes.
+    pub fn offer(&self) -> [u8; OFFER_LEN] {
+        self.offer
+    }
+
+    /// The pairing link's payload: the server's key, the addresses and the
+    /// offer.
+    pub fn payload(&self) -> &PairingPayload {
+        &self.payload
+    }
+
+    /// The pairing link as a URL in the profile's scheme.
+    pub fn url(&self) -> Result<String, PairingStringError> {
+        self.payload.url(&self.profile)
+    }
+
+    /// The pairing link as a bare pairing string.
+    pub fn string(&self) -> Result<String, PairingStringError> {
+        self.payload.encode(&self.profile)
+    }
+
+    /// When the offer expires.
+    pub fn expires(&self) -> Instant {
+        self.expires
+    }
+
+    /// The whole seconds left on the offer at `now`, rounded up.
+    pub fn expires_in_secs(&self, now: Instant) -> u16 {
+        let left = self.expires.saturating_duration_since(now).as_millis();
+        u16::try_from(left.div_ceil(1000)).unwrap_or(u16::MAX)
+    }
+
+    /// Whether [`close`](Self::close) ended the offer.
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Whether the run is over: answered, expired, cancelled or closed.
+    pub fn is_finished(&self) -> bool {
+        self.closed || matches!(self.state, RunState::Finished)
+    }
+
+    /// Whether a request or a code is held, waiting for the answer.
+    pub fn is_held(&self) -> bool {
+        matches!(self.state, RunState::Held(_))
+    }
+
+    /// The next thing the owner must do, if any.
+    pub fn poll_output(&mut self) -> Option<OfferOutput> {
+        self.out.pop_front()
+    }
+
+    /// When to call [`handle_timeout`](Self::handle_timeout): the expiry,
+    /// while the run is open.
+    pub fn poll_timeout(&self) -> Option<Instant> {
+        (!self.is_finished()).then_some(self.expires)
+    }
+
+    /// The clock reached `now`: at or after the expiry, an open run ends.
+    /// A held device is told `Expired` and [`OfferEnd::Expired`] is
+    /// emitted.
+    pub fn handle_timeout(&mut self, now: Instant) {
+        if self.is_finished() || now < self.expires {
             return;
         }
         log::info!("The pairing offer expired");
-        run.finish(PairResult::Expired);
-        let _ = run.events.send(PairEvent::Ended(PairEnded {
-            reason: "expired".to_string(),
-        }));
+        self.finish(PairResult::Expired);
+        self.event(OfferEvent::Ended(OfferEnd::Expired));
     }
 
-    /// The daemon-socket connection `owner` closed: its run, if any, ends.
-    pub fn end_pair_mode(&self, owner: u64) {
-        let mut guard = self.pair_run.lock().unwrap();
-        if guard.as_ref().is_some_and(|r| r.owner == owner) {
-            if let Some(mut run) = guard.take() {
-                run.finish(PairResult::Refused);
+    /// An event of the pairing request numbered `session` (a number the
+    /// caller chooses, distinct for each open session) at `now`.
+    ///
+    /// For [`PairEvent::Request`] and [`PairEvent::Malformed`], returns the
+    /// ack to pass to the session's
+    /// [`ack`](libhardline_core::PairSession::ack), or `None` when the offer
+    /// is closed: drop the session with no reply. Once an accepted ack is
+    /// written, call [`ack_written`](Self::ack_written). For
+    /// [`PairEvent::Ended`] returns `None`; the held session ending before
+    /// the answer cancels the run.
+    pub fn handle_session_event(
+        &mut self,
+        session: u64,
+        event: &PairEvent,
+        now: Instant,
+    ) -> Option<PairAck> {
+        match event {
+            PairEvent::Request {
+                device, key, offer, ..
+            } => self.request(session, device, key, offer, now),
+            PairEvent::Ended(_) => {
+                self.session_ended(session);
+                None
             }
-            log::info!("Pair mode ended");
+            // Malformed (and any later event): refused as malformed.
+            _ => (!self.closed).then_some(PairAck::Refused(PairRefusal::Malformed)),
         }
     }
 
-    /// Whether the daemon is in pair mode.
-    pub fn in_pair_mode(&self) -> bool {
-        self.pair_run.lock().unwrap().is_some()
-    }
-
-    fn decide(&self, request: &Result<PairRequest, impl std::fmt::Display>) -> Decision {
-        let mut guard = self.pair_run.lock().unwrap();
-        let Some(run) = guard.as_mut() else {
-            return Decision::Drop;
-        };
-        let request = match request {
-            Ok(request) => request,
-            Err(_) => return Decision::Refuse(PairRefusal::Malformed),
-        };
-        let pairs_as = run.name.clone().unwrap_or_else(|| request.name.clone());
-        if request.offer != run.offer {
-            return Decision::Refuse(PairRefusal::WrongOffer);
+    fn request(
+        &mut self,
+        session: u64,
+        device: &str,
+        key: &[u8; KEY_LEN],
+        offer: &[u8; OFFER_LEN],
+        now: Instant,
+    ) -> Option<PairAck> {
+        if self.closed {
+            return None;
         }
-        let now = Instant::now();
-        if now >= run.expires {
-            return Decision::Refuse(PairRefusal::Expired);
+        if *offer != self.offer {
+            return Some(PairAck::Refused(PairRefusal::WrongOffer));
         }
-        if !matches!(run.state, RunState::Waiting) {
-            return Decision::Refuse(PairRefusal::Busy);
+        if now >= self.expires {
+            return Some(PairAck::Refused(PairRefusal::Expired));
         }
-        let (tell, told) = oneshot::channel();
-        run.state = RunState::Held(Held {
-            key: request.device_key,
-            name: request.name.clone(),
-            phone: Some(tell),
-        });
-        let expires_in_secs = run.expires_in_secs(now);
-        Decision::Hold {
-            pairs_as,
-            run: run.id,
-            info: PairRequestInfo {
-                name: request.name.clone(),
-                words: pairing_words_text(&self.keypair.public, &run.offer, &request.device_key),
-                via: "link".to_string(),
-                expires_in_secs,
-                already_paired: None,
-            },
-            told,
+        if !matches!(self.state, RunState::Waiting) {
+            return Some(PairAck::Refused(PairRefusal::Busy));
+        }
+        let expires_in_secs = self.expires_in_secs(now);
+        log::info!("Holding a pairing request from '{device}'");
+        let announcement = OfferEvent::Request {
+            words: self.words(key),
+            device: device.to_string(),
+            key: *key,
             expires_in_secs,
-        }
-    }
-
-    /// The entry of `auth.toml` named `name`, if any. A file that cannot
-    /// be read reports none; adding the key then fails as it would have.
-    fn already_paired(&self, name: &str) -> Option<AlreadyPaired> {
-        let file = super::auth::AuthFile::load(&self.settings.auth_path).ok()?;
-        file.find_name(name).map(|entry| AlreadyPaired {
-            name: entry.name.clone(),
-            paired: entry.paired.clone(),
-        })
-    }
-
-    /// Tells the run's connection of its held request.
-    fn announce(&self, id: u64, info: PairRequestInfo) {
-        if let Some(run) = self
-            .pair_run
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|r| r.id == id)
-        {
-            let _ = run.events.send(PairEvent::Request(info));
-        }
-    }
-
-    /// The phone of run `id`'s held request closed before an answer.
-    fn phone_gone(&self, id: u64) {
-        let mut guard = self.pair_run.lock().unwrap();
-        let Some(run) = guard.as_mut().filter(|r| r.id == id) else {
-            return;
         };
-        if matches!(run.state, RunState::Held(_)) {
-            log::info!("The phone cancelled its pairing request");
-            run.state = RunState::Finished;
-            let _ = run.events.send(PairEvent::Ended(PairEnded {
-                reason: "cancelled".to_string(),
-            }));
-        }
-    }
-
-    /// A pairing request on the link listener: answer it, and hold an
-    /// accepted one's session until the run answers it or the phone
-    /// closes.
-    pub(super) async fn pair_incoming<S>(&self, incoming: PairIncoming<S>, peer: &str)
-    where
-        S: AsyncRead + AsyncWrite + Unpin,
-    {
-        match self.decide(&incoming.request) {
-            Decision::Drop => {
-                log::info!("Dropped a pairing request from {peer}: not in pair mode");
-            }
-            Decision::Refuse(reason) => {
-                log::info!("Refused a pairing request from {peer}: {reason:?}");
-                let _ = tokio::time::timeout(
-                    super::HANDSHAKE_TIMEOUT,
-                    incoming.respond(PairAck::Refused(reason)),
-                )
-                .await;
-            }
-            Decision::Hold {
-                pairs_as,
-                run,
-                mut info,
-                told,
-                expires_in_secs,
-            } => {
-                info.already_paired = self.already_paired(&pairs_as);
-                log::info!("Holding a pairing request from '{}' ({peer})", info.name);
-                let ack = PairAck::Accepted { expires_in_secs };
-                match tokio::time::timeout(super::HANDSHAKE_TIMEOUT, incoming.respond(ack)).await {
-                    Ok(Ok(stream)) => {
-                        self.announce(run, info);
-                        if hold_phone(stream, told).await.is_err() {
-                            self.phone_gone(run);
-                        }
-                    }
-                    _ => self.phone_gone(run),
-                }
-            }
-        }
-    }
-
-    /// `link.pair_code`: holds a pasted device code as the run's request.
-    pub fn pair_code(&self, owner: u64, code: &str) -> Result<PairRequestInfo, String> {
-        let mut guard = self.pair_run.lock().unwrap();
-        let run = guard
-            .as_mut()
-            .filter(|r| r.owner == owner)
-            .ok_or("this connection is not in pair mode; call link.pair_begin")?;
-        let now = Instant::now();
-        if matches!(run.state, RunState::Finished) || now >= run.expires {
-            return Err("this pairing has ended".to_string());
-        }
-        if matches!(run.state, RunState::Held(_)) {
-            return Err("a pairing request is already waiting for an answer".to_string());
-        }
-        let code = libflankr_proto::link::DeviceCode::decode(code, &self.keypair.public)
-            .map_err(super::code_error)?;
-        let pairs_as = run.name.clone().unwrap_or_else(|| code.name.clone());
-        let info = PairRequestInfo {
-            name: code.name.clone(),
-            words: pairing_words_text(&self.keypair.public, &run.offer, &code.key),
-            via: "code".to_string(),
-            expires_in_secs: run.expires_in_secs(now),
-            already_paired: self.already_paired(&pairs_as),
-        };
-        run.state = RunState::Held(Held {
-            key: code.key,
-            name: code.name,
-            phone: None,
+        self.state = RunState::Held(HeldRequest {
+            key: *key,
+            device: device.to_string(),
+            session: Some(session),
+            unannounced: Some(Box::new(announcement)),
         });
-        Ok(info)
+        Some(PairAck::Accepted { expires_in_secs })
     }
 
-    /// `link.pair_answer`: the owner's answer to the held request. Adds
-    /// the key only on `yes`, within the offer's time; the run is over
-    /// either way.
-    pub async fn pair_answer(
-        &self,
-        owner: u64,
-        params: PairAnswerParams,
-    ) -> Result<PairAnswerResult, String> {
-        let held = {
-            let mut guard = self.pair_run.lock().unwrap();
-            let run = guard
-                .as_mut()
-                .filter(|r| r.owner == owner)
-                .ok_or("this connection is not in pair mode")?;
-            if !matches!(run.state, RunState::Held(_)) {
-                return Err("no pairing request is waiting for an answer".to_string());
-            }
-            if Instant::now() >= run.expires {
-                run.finish(PairResult::Expired);
-                return Err("the pairing offer expired".to_string());
-            }
-            match std::mem::replace(&mut run.state, RunState::Finished) {
-                RunState::Held(held) => held,
-                _ => unreachable!("checked above"),
-            }
-        };
-        if !params.yes {
-            log::info!("Pairing '{}' refused by the owner", held.name);
-            tell_phone(held.phone, PairResult::Refused).await;
-            return Ok(PairAnswerResult {
-                added: false,
-                name: None,
-                protocols: None,
-            });
+    /// The accepted ack of session `session` has been written to its
+    /// transport: the held request is announced with
+    /// [`OfferEvent::Request`]. If writing it failed, end the session
+    /// instead (its [`PairEvent::Ended`] to
+    /// [`handle_session_event`](Self::handle_session_event)): the run then
+    /// ends with only [`OfferEnd::Cancelled`].
+    pub fn ack_written(&mut self, session: u64) {
+        if let RunState::Held(held) = &mut self.state
+            && held.session == Some(session)
+            && let Some(event) = held.unannounced.take()
+        {
+            self.event(*event);
         }
-        let name = match params.name.as_deref().map(str::trim) {
-            Some(name) if !name.is_empty() => name.to_string(),
-            _ => held.name.clone(),
+    }
+
+    fn session_ended(&mut self, session: u64) {
+        if let RunState::Held(held) = &self.state
+            && held.session == Some(session)
+        {
+            log::info!("The device cancelled its pairing request");
+            self.state = RunState::Finished;
+            self.event(OfferEvent::Ended(OfferEnd::Cancelled));
+        }
+    }
+
+    /// Holds a pasted device code as the run's request at `now`, checked
+    /// against the server's key: the words are those of the code's key and
+    /// the offer. While it is held, pairing requests are `Busy`.
+    pub fn hold_code(&mut self, code: &str, now: Instant) -> Result<Held, HoldError> {
+        if self.closed {
+            return Err(HoldError::Closed);
+        }
+        if matches!(self.state, RunState::Finished) || now >= self.expires {
+            return Err(HoldError::Ended);
+        }
+        if matches!(self.state, RunState::Held(_)) {
+            return Err(HoldError::Busy);
+        }
+        let code = DeviceCode::decode(&self.profile, code, &self.payload.server_key)
+            .map_err(HoldError::Code)?;
+        let held = Held {
+            words: self.words(&code.key),
+            device: code.name.clone(),
+            key: code.key,
+            expires_in_secs: self.expires_in_secs(now),
         };
-        match self.add_key(&held.key, &name, params.protocols, params.replace) {
-            Ok(added) => {
-                tell_phone(held.phone, PairResult::Added).await;
-                Ok(PairAnswerResult {
-                    added: true,
-                    name: Some(added.name),
-                    protocols: Some(added.protocols),
-                })
+        self.state = RunState::Held(HeldRequest {
+            key: code.key,
+            device: code.name,
+            session: None,
+            unannounced: None,
+        });
+        Ok(held)
+    }
+
+    /// The owner's yes to the held request, at `now`: adds its key to the
+    /// authorized-keys file as `name` (else the device's own name), with
+    /// `roles` (free text; libhardline knows no roles), replacing an entry
+    /// of that name when `replace`, and tells the device `Added`. Within
+    /// the offer's time only. The run is over whatever the outcome, except
+    /// with [`AnswerError::NotHeld`]; on an error the device is told
+    /// `Refused` (or `Expired`).
+    ///
+    /// An app that checks the roles itself and refuses them calls
+    /// [`deny`](Self::deny) and reports its own error, which ends the run
+    /// as an error here would.
+    pub fn accept(
+        &mut self,
+        name: Option<&str>,
+        roles: Vec<String>,
+        replace: bool,
+        now: Instant,
+    ) -> Result<Accepted, AnswerError> {
+        let held = self.take_held(now)?;
+        let name = match name.map(str::trim) {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => held.device.clone(),
+        };
+        if !valid_name(&name) {
+            self.tell(&held, PairResult::Refused);
+            return Err(AnswerError::BadName(name));
+        }
+        let entry = AuthEntry::new(&name, &held.key, roles);
+        match auth::add(&self.auth_path, &self.auth_header, entry.clone(), replace) {
+            Ok(replaced) => {
+                log::info!("Added '{name}' ({})", entry.roles.join(", "));
+                self.tell(&held, PairResult::Added);
+                Ok(Accepted { entry, replaced })
             }
             Err(e) => {
-                tell_phone(held.phone, PairResult::Refused).await;
-                Err(e)
+                self.tell(&held, PairResult::Refused);
+                Err(AnswerError::Add(e))
             }
         }
     }
-}
 
-/// Sends `result` to a held phone and waits, briefly, until it is sent.
-async fn tell_phone(phone: Option<TellPhone>, result: PairResult) {
-    let Some(tell) = phone else { return };
-    let (done, sent) = oneshot::channel();
-    if tell.send((result, done)).is_ok() {
-        let _ = tokio::time::timeout(TELL_PHONE_TIMEOUT, sent).await;
+    /// The owner's no to the held request, at `now`: nothing is added and
+    /// the device is told `Refused`. The run is over.
+    pub fn deny(&mut self, now: Instant) -> Result<(), AnswerError> {
+        let held = self.take_held(now)?;
+        log::info!("Pairing '{}' refused by the owner", held.device);
+        self.tell(&held, PairResult::Refused);
+        Ok(())
     }
-}
 
-/// Holds an accepted request's session: sends the result it is told to,
-/// or returns `Err` when the phone closes first (or sends anything).
-async fn hold_phone<S: AsyncRead + AsyncWrite + Unpin>(
-    mut stream: LinkStream<S>,
-    told: oneshot::Receiver<(PairResult, oneshot::Sender<()>)>,
-) -> Result<(), ()> {
-    tokio::select! {
-        told = told => {
-            if let Ok((result, done)) = told {
-                let _ = tokio::time::timeout(
-                    TELL_PHONE_TIMEOUT,
-                    send_pair_result(&mut stream, result),
-                )
-                .await;
-                let _ = done.send(());
-            }
-            Ok(())
+    /// Ends the offer for good: a held device is told `Refused`, an open
+    /// run emits [`OfferEnd::Closed`], and later requests get no reply.
+    pub fn close(&mut self) {
+        if self.closed {
+            return;
         }
-        _ = stream.recv_message() => Err(()),
+        let was_over = matches!(self.state, RunState::Finished);
+        self.finish(PairResult::Refused);
+        if !was_over {
+            self.event(OfferEvent::Ended(OfferEnd::Closed));
+        }
+        self.closed = true;
+    }
+
+    fn take_held(&mut self, now: Instant) -> Result<HeldRequest, AnswerError> {
+        if self.closed || !matches!(self.state, RunState::Held(_)) {
+            return Err(AnswerError::NotHeld);
+        }
+        if now >= self.expires {
+            self.finish(PairResult::Expired);
+            return Err(AnswerError::Expired);
+        }
+        match std::mem::replace(&mut self.state, RunState::Finished) {
+            RunState::Held(held) => Ok(held),
+            _ => unreachable!("checked above"),
+        }
+    }
+
+    /// Ends the run, telling a held device `result`.
+    fn finish(&mut self, result: PairResult) {
+        if let RunState::Held(held) = std::mem::replace(&mut self.state, RunState::Finished) {
+            self.tell(&held, result);
+        }
+    }
+
+    fn tell(&mut self, held: &HeldRequest, result: PairResult) {
+        if let Some(session) = held.session {
+            self.out.push_back(OfferOutput::Result { session, result });
+        }
+    }
+
+    fn event(&mut self, event: OfferEvent) {
+        self.out.push_back(OfferOutput::Event(event));
+    }
+
+    fn words(&self, key: &[u8; KEY_LEN]) -> [&'static str; WORD_COUNT] {
+        pairing_words(&self.profile, &self.payload.server_key, &self.offer, key)
     }
 }

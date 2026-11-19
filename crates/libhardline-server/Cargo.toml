@@ -10,6 +10,8 @@ publish = false
 [dependencies]
 libhardline-core = { path = "../libhardline-core" }
 libhardline-proto = { path = "../libhardline-proto" }
+# Feature `vpn`: a Server holds the VPN that reaches it.
+libhardline-vpn = { path = "../libhardline-vpn", optional = true }
 base64 = "0.22"
 libc = "0.2"
 log = "0.4"
@@ -17,5 +19,11 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 zeroize = "1.8"
 
+[features]
+default = []
+vpn = ["dep:libhardline-vpn"]
+
 [dev-dependencies]
+# The tests cover the vpn feature too.
+libhardline-server = { path = ".", features = ["vpn"] }
 tempfile = "3"

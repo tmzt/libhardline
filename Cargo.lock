@@ -475,6 +475,8 @@ dependencies = [
  "libc",
  "libhardline-core",
  "libhardline-proto",
+ "libhardline-server",
+ "libhardline-vpn",
  "log",
  "serde",
  "tempfile",

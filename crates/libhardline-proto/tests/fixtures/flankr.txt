@@ -1,0 +1,36 @@
+# Recorded from flankr's own link code: libflankr_proto 0.5.16 (feature
+# "link") in flankr at 349ed92, the code of daemon 0.12.1, by a throwaway
+# program with fixed inputs:
+#   server key  = [(i * 7 + 1) mod 256 for i in 0..32]
+#   device key  = [0xA0 ^ i for i in 0..32]
+#   offer       = [0x30 + i for i in 0..16]
+#   addresses   = ["box.example.test:7347", "127.0.0.1:7347"]
+#   device name = "pixel-9.test_1"
+# The flag bytes are flankr's `Kind::nibble() << 4`, with bit 0 for more.
+# Byte values are hex. Do not edit: these are the compatibility check.
+pairing_v3_bytes = 0301080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3da0215626f782e6578616d706c652e746573743a373334370e3132372e302e302e313a37333437303132333435363738393a3b3c3d3e3fe4a7fab1
+pairing_v3_string = flankr135XbCadMJ1nahhibpHvmBmp5JbzJ4KHy4x5BVYQk6rdffC563KCRp2KyWG3UNaFybz4u6j2auUbamsSYTbj5VMAy342seWNf6f75vmLw6e716wAsaydD2wa1KRXN
+pairing_v3_url = flankr://box.example.test:7347/pair#flankr135XbCadMJ1nahhibpHvmBmp5JbzJ4KHy4x5BVYQk6rdffC563KCRp2KyWG3UNaFybz4u6j2auUbamsSYTbj5VMAy342seWNf6f75vmLw6e716wAsaydD2wa1KRXN
+pairing_v2_bytes = 0201080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3da0215626f782e6578616d706c652e746573743a373334370e3132372e302e302e313a373334373f0ee9ac
+pairing_v2_string = flankr13YXP72HUNGsDXrmPDki7S1fcjhhhvXfY5ahFV9Gjsibu7Hgt9pEabiePYbX379kKb4Yg9V1qVRU3TGHosY7F1m821TnRZMEYun9dfq
+pairing_v2_url = flankr://box.example.test:7347/pair#flankr13YXP72HUNGsDXrmPDki7S1fcjhhhvXfY5ahFV9Gjsibu7Hgt9pEabiePYbX379kKb4Yg9V1qVRU3TGHosY7F1m821TnRZMEYun9dfq
+device_code = flankrkey1PfA1QdsbdLTUdBjgX4VH4wb4X7frrLju1LccXrS5R5kDFLuh6PpKXuWhsDAJ8B7GhXKdtj
+pairing_words = quote swift album notable grain icon
+fingerprint_words = tragic amused front assault hollow recall
+remote_id = e6e1057506c6cf66
+fingerprint_text = e6e1 0575
+pair_request = 01a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf0e706978656c2d392e746573745f31303132333435363738393a3b3c3d3e3f
+pair_ack_accepted_300 = 0100012c
+pair_ack_refused_1 = 010101
+pair_ack_refused_2 = 010102
+pair_ack_refused_3 = 010103
+pair_ack_refused_4 = 010104
+pair_result_0 = 0100
+pair_result_1 = 0101
+pair_result_2 = 0102
+flag_json_last = 00
+flag_json_more = 01
+flag_terminal_last = 10
+flag_terminal_more = 11
+flag_blob_last = 20
+flag_blob_more = 21

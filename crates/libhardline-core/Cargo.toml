@@ -8,3 +8,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# The vault's NoiseSecret: X25519 with the curve25519-dalek snow already
+# uses, a random key from the OS, cleared on drop.
+curve25519-dalek = "4.1.3"
+getrandom = "0.2"
+zeroize = "1.8"

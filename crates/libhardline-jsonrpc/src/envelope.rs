@@ -1,4 +1,5 @@
-//! JSON-RPC 2.0 framing and flankr's error codes.
+//! JSON-RPC 2.0 messages: requests, notifications, responses and errors,
+//! serialised with serde_json exactly as flankr's envelope did.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,20 +31,28 @@ impl<'de> Deserialize<'de> for V2 {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Id {
+    /// An integer id.
     Number(i64),
+    /// A string id.
     String(String),
 }
 
+/// A call that wants a [`Response`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
+    /// Always `"2.0"`.
     pub jsonrpc: V2,
+    /// Echoed back in the response.
     pub id: Id,
+    /// The method called.
     pub method: String,
+    /// The parameters; `null` is left out.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub params: Value,
 }
 
 impl Request {
+    /// A request; `params` that do not serialise become `null`.
     pub fn new(id: Id, method: &str, params: impl Serialize) -> Self {
         Request {
             jsonrpc: V2,
@@ -54,15 +63,20 @@ impl Request {
     }
 }
 
+/// A call that wants no response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notification {
+    /// Always `"2.0"`.
     pub jsonrpc: V2,
+    /// The method called.
     pub method: String,
+    /// The parameters; `null` is left out.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub params: Value,
 }
 
 impl Notification {
+    /// A notification; `params` that do not serialise become `null`.
     pub fn new(method: &str, params: impl Serialize) -> Self {
         Notification {
             jsonrpc: V2,
@@ -72,18 +86,23 @@ impl Notification {
     }
 }
 
+/// The answer to a [`Request`]: a result or an error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Response {
+    /// Always `"2.0"`.
     pub jsonrpc: V2,
     /// `null` only when the request's id could not be read.
     pub id: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The result, on success.
     pub result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The error, on failure.
     pub error: Option<ErrorObject>,
 }
 
 impl Response {
+    /// A success; a `result` that does not serialise becomes `null`.
     pub fn ok(id: Id, result: impl Serialize) -> Self {
         Response {
             jsonrpc: V2,
@@ -93,6 +112,7 @@ impl Response {
         }
     }
 
+    /// A failure.
     pub fn err(id: Option<Id>, error: ErrorObject) -> Self {
         Response {
             jsonrpc: V2,
@@ -103,15 +123,20 @@ impl Response {
     }
 }
 
+/// A response's `error` member.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErrorObject {
+    /// The code; see [`codes`](crate::codes) for the reserved ones.
     pub code: i64,
+    /// A short description.
     pub message: String,
+    /// More, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
 }
 
 impl ErrorObject {
+    /// An error with no `data`.
     pub fn new(code: i64, message: impl Into<String>) -> Self {
         ErrorObject {
             code,
@@ -127,103 +152,34 @@ impl ErrorObject {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Incoming {
+    /// A request.
     Request(Request),
+    /// A notification.
     Notification(Notification),
+    /// A response.
     Response(Response),
 }
 
-/// flankr's error codes (plan 20261022_01, decision 7, and the CHANGES.md
-/// entry on confirmation nonces), and the JSON-RPC codes it uses.
+/// The error codes JSON-RPC 2.0 reserves. An app's own codes are its own.
 pub mod codes {
+    /// The bytes are not JSON.
     pub const PARSE_ERROR: i64 = -32700;
+    /// The JSON is not a request.
     pub const INVALID_REQUEST: i64 = -32600;
+    /// No such method.
     pub const METHOD_NOT_FOUND: i64 = -32601;
+    /// The method's parameters are wrong.
     pub const INVALID_PARAMS: i64 = -32602;
+    /// The server failed.
     pub const INTERNAL_ERROR: i64 = -32603;
 
-    /// Not permitted, with the policy's reason.
-    pub const NOT_PERMITTED: i64 = -32001;
-    /// No such agent or pane.
-    pub const UNKNOWN_AGENT: i64 = -32002;
-    /// The request was cancelled.
-    pub const CANCELLED: i64 = -32004;
-    /// herdr could not be reached.
-    pub const HERDR_UNAVAILABLE: i64 = -32005;
-    /// No such confirmation, or it is no longer pending.
-    pub const CONFIRMATION_NOT_FOUND: i64 = -32006;
-    /// This principal may not approve the confirmation.
-    pub const MAY_NOT_APPROVE: i64 = -32007;
-    /// The confirmation nonce does not match.
-    pub const BAD_NONCE: i64 = -32008;
-    /// The first request must be `hello`.
-    pub const HELLO_REQUIRED: i64 = -32010;
-    /// The protocol or version in `hello` is not served.
-    pub const UNSUPPORTED_PROTOCOL: i64 = -32011;
-    /// The connection already holds `SUBSCRIPTIONS_MAX` session
-    /// subscriptions (plan 20261023_03, 4.1).
-    pub const TOO_MANY_SUBSCRIPTIONS: i64 = -32012;
-    /// No such session subscription on this connection (4.3).
-    pub const SUBSCRIPTION_NOT_FOUND: i64 = -32013;
-    /// `session.history`'s `before` is not of the subscription's current
-    /// session file, or `session.content`'s range is of a file the
-    /// subscription has moved off (plan 20261024_01, decision 4); a reset
-    /// delivery follows (A5).
-    pub const SESSION_CHANGED: i64 = -32014;
-    /// A service the request needs is not there: Gemini has no key, a
-    /// prompt did not load, or the call failed or timed out (plan
-    /// 20261023_05, section 4).
-    pub const UNAVAILABLE: i64 = -32015;
-    /// The daemon's own LLM use is not available for this request: `[llm]`
-    /// is off, the use is turned off, or its backend has no key (plan
-    /// 20261027_02, decision 8, as amended at 00:59 EDT). The message is the
-    /// reason, as `LlmInfo::reason` gives it.
-    pub const LLM_UNAVAILABLE: i64 = -32016;
-    /// A companion turn is already running in this session
-    /// (plan 20261022_02, decision 9).
-    pub const BUSY: i64 = -32020;
-    /// `plugin.call` or `plugin.set_enabled` named a namespace that is not
-    /// one of the daemon's built-in plugins
-    /// (docs/design/20261028_04_PLUGINS_PLAN.md, decision 3.2, item 3).
-    /// Added in libflankr_proto 0.5.2.
-    pub const PLUGIN_UNKNOWN: i64 = -32030;
-    /// `plugin.call` named a plugin that is not enabled in the daemon's
-    /// `[plugins."<ns>"]` table. Added in 0.5.2.
-    pub const PLUGIN_DISABLED: i64 = -32031;
-    /// A plugin call's `params`, or its result, is over
-    /// [`PLUGIN_MAX_BYTES`](crate::companion::PLUGIN_MAX_BYTES) serialised.
-    /// Added in 0.5.2.
-    pub const PLUGIN_TOO_LARGE: i64 = -32032;
-    /// `choice.answer`'s `id` is not the pane's open choice question: it
-    /// was answered on the Mac, or is gone (plan 20261029_01, decision 2).
-    /// Added with that plan.
-    pub const CHOICE_STALE: i64 = -32040;
-    /// `choice.answer` for a choice question whose `source` has no driver.
-    pub const CHOICE_UNSUPPORTED: i64 = -32041;
-    /// A screen check of `choice.answer` failed; the message names the
-    /// step. The screen is left as it was, for the Mac.
-    pub const SCREEN_MISMATCH: i64 = -32042;
-
-    /// Every code above but `UNAVAILABLE`, the three subscription codes,
-    /// `LLM_UNAVAILABLE`, the three plugin codes and the three choice codes,
-    /// for checking they are distinct. Those came in additive releases
-    /// (0.1.1, 0.3.5, 0.3.10, 0.5.2, plan 20261029_01's); growing this array
-    /// would change its type.
-    pub const ALL: [i64; 15] = [
+    /// Every code above.
+    pub const ALL: [i64; 5] = [
         PARSE_ERROR,
         INVALID_REQUEST,
         METHOD_NOT_FOUND,
         INVALID_PARAMS,
         INTERNAL_ERROR,
-        NOT_PERMITTED,
-        UNKNOWN_AGENT,
-        CANCELLED,
-        HERDR_UNAVAILABLE,
-        CONFIRMATION_NOT_FOUND,
-        MAY_NOT_APPROVE,
-        BAD_NONCE,
-        HELLO_REQUIRED,
-        UNSUPPORTED_PROTOCOL,
-        BUSY,
     ];
 }
 
@@ -235,7 +191,7 @@ mod tests {
     #[test]
     fn requests_round_trip_with_either_kind_of_id() {
         for id in [Id::Number(7), Id::String("a1".to_string())] {
-            let req = Request::new(id.clone(), "agents.list", json!({}));
+            let req = Request::new(id.clone(), "items.list", json!({}));
             let text = serde_json::to_string(&req).unwrap();
             let back: Request = serde_json::from_str(&text).unwrap();
             assert_eq!(back, req);
@@ -255,8 +211,7 @@ mod tests {
             serde_json::from_str(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).unwrap();
         assert!(matches!(req, Incoming::Request(_)));
         let note: Incoming =
-            serde_json::from_str(r#"{"jsonrpc":"2.0","method":"confirm.resolved","params":{}}"#)
-                .unwrap();
+            serde_json::from_str(r#"{"jsonrpc":"2.0","method":"job.done","params":{}}"#).unwrap();
         assert!(matches!(note, Incoming::Notification(_)));
         let resp: Incoming =
             serde_json::from_str(r#"{"jsonrpc":"2.0","id":"x","result":{}}"#).unwrap();
@@ -269,7 +224,7 @@ mod tests {
         assert_eq!(ok, json!({"jsonrpc": "2.0", "id": 1, "result": {"x": 1}}));
         let err = serde_json::to_value(Response::err(
             None,
-            ErrorObject::new(codes::HELLO_REQUIRED, "hello required"),
+            ErrorObject::new(-32010, "hello required"),
         ))
         .unwrap();
         assert_eq!(
@@ -281,26 +236,6 @@ mod tests {
     #[test]
     fn error_codes_are_distinct() {
         let mut seen = std::collections::HashSet::new();
-        let unique: Vec<i64> = codes::ALL
-            .iter()
-            .copied()
-            .filter(|c| seen.insert(*c))
-            .collect();
-        assert_eq!(unique.len(), codes::ALL.len());
-        for later in [
-            codes::UNAVAILABLE,
-            codes::TOO_MANY_SUBSCRIPTIONS,
-            codes::SUBSCRIPTION_NOT_FOUND,
-            codes::SESSION_CHANGED,
-            codes::LLM_UNAVAILABLE,
-            codes::PLUGIN_UNKNOWN,
-            codes::PLUGIN_DISABLED,
-            codes::PLUGIN_TOO_LARGE,
-            codes::CHOICE_STALE,
-            codes::CHOICE_UNSUPPORTED,
-            codes::SCREEN_MISMATCH,
-        ] {
-            assert!(seen.insert(later), "{later} repeats a code");
-        }
+        assert!(codes::ALL.iter().all(|c| seen.insert(*c)));
     }
 }

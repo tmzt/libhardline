@@ -326,6 +326,11 @@ Rust, one Cargo workspace. Every crate is under `crates/`:
 No crate depends on libmorph or libmobile, and no crate below the
 adapters depends on an async runtime.
 
+One more package, `libhardline-fuzz`, is in `fuzz/`, outside the
+workspace (it has its own `[workspace]` table) and never published or
+versioned: cargo-fuzz targets over the public API of libhardline-proto
+and libhardline-core, with snow as a bare Noise responder.
+
 ## Commands for Rule 3.4
 
 From the repository root, for each changed crate:
@@ -333,6 +338,14 @@ From the repository root, for each changed crate:
 - `cargo fmt -p <crate> -- --check`
 - `cargo clippy -p <crate> --all-targets` with no new warnings
 - `cargo test -p <crate>`
+
+For `fuzz/`, from the repository root:
+
+- `cargo fmt --manifest-path fuzz/Cargo.toml -- --check`
+- `cargo clippy --manifest-path fuzz/Cargo.toml --all-targets` with no
+  new warnings
+- in place of tests, `cargo +nightly fuzz run -O <target> --
+  -max_total_time=20` for each changed target, ending with no crash
 
 ## Versions and tags for Rule 5
 

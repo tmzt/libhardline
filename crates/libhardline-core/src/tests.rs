@@ -20,6 +20,8 @@ use super::*;
 use crate::connection::Transport;
 use crate::handshake::{framed, nk_initiator, nk_responder};
 
+mod recv_fuzz;
+
 fn hltest() -> Profile {
     Profile::builder().url_scheme("hltest").build().unwrap()
 }

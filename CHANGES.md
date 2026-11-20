@@ -378,3 +378,25 @@ in the library") and, as a special authorization of Critical Rule 3.3 and
 5.1, had `main` reset to 22d3635 and the three `-v0.1.1` tags deleted
 locally and on the remote. Every crate is at 0.1.0 again; nothing outside an
 uncommitted flankr worktree had used the feature.
+
+## 2026-11-19 22:19 EST — Coverage-guided fuzz targets in `fuzz/`
+
+Plan: flankr's `docs/design/20261119_02_LIBHARDLINE_EXTRACTION_PLAN.md`,
+step 7 (testing the library without flankr). The owner agreed to keep
+cargo-fuzz targets in this repository. They go in `fuzz/`, a package of
+its own (`libhardline-fuzz`, `publish = false`) with its own `[workspace]`
+table, so the root workspace manifest does not change and `cargo fuzz run`
+works from the root with no flags. The targets use only the public API of
+libhardline-proto and libhardline-core, plus snow; there is no hook in
+the library, unlike the withdrawn `testing` feature.
+
+1. `proto_readers`: every byte and text reader in libhardline-proto.
+2. `server_handshake`: `Incoming::accept` (link and pairing) fed bytes
+   from an unauthenticated peer, cut at fuzzer-chosen points. Once a
+   link closes, input must be refused as `LinkError::Closed`.
+3. `client_frames`: a real `Connection::client` against a bare snow `IK`
+   responder built from `Profile::prologue_for(MODE_RECONNECT)`, which
+   encrypts fuzzer-chosen flag bytes and chunks. Nothing may follow a
+   close, and no message may exceed `MAX_MESSAGE`.
+
+The gates for `fuzz/` are named in `AGENTS.md`'s project section.

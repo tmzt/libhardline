@@ -1,0 +1,43 @@
+# Coverage-guided fuzz targets, run with `cargo +nightly fuzz run <target>`.
+# Outside the root workspace (its own [workspace] below), and never
+# published. Only the public API of libhardline-proto and libhardline-core
+# is used, plus snow for a bare Noise responder.
+[package]
+name = "libhardline-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+libhardline-proto = { path = "../crates/libhardline-proto" }
+libhardline-core = { path = "../crates/libhardline-core" }
+# The server side of client_frames: an IK responder outside the library.
+snow = "0.10"
+
+[workspace]
+
+[[bin]]
+name = "proto_readers"
+path = "fuzz_targets/proto_readers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_handshake"
+path = "fuzz_targets/server_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client_frames"
+path = "fuzz_targets/client_frames.rs"
+test = false
+doc = false
+bench = false
